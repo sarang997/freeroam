@@ -26,6 +26,7 @@ struct Frame {
     lamp_to: vec4f,
     grid: vec4f,         // corner of the lamp grid, metres per square, squares a side
     size: vec4f,         // picture, and one over it
+    around: vec4f,       // light from the hills where they hide the sky, -
 }
 struct Lamp { at: vec3f, reach: f32, colour: vec3f, edge: f32, toward: vec3f, beam: f32 }
 
@@ -292,13 +293,18 @@ fn lamplight(s: Surface, v: vec3f, f0: vec3f) -> vec3f {
     }
     return sum;
 }
+/// Light from the sky and the land on a white surface. `up` is the height of its normal, `open` the share of sky that no mountain hides.
+fn skylight(up: f32, open: f32) -> vec3f {
+    return mix(f.below.rgb, f.above.rgb, up * 0.5 + 0.5) * open + f.around.rgb * (1. - open);
+}
 /// Light that a surface sends to the eye, before the air gets at it.
 fn lit(s: Surface) -> vec3f {
     let v = -normalize(s.rel);
     let hill = hills(s.rel);
     let dark = 1. - f.below.w;
     let sun = hill.x * dark * sun_near(s.rel, s.face);
-    let open = s.open * hill.y * mix(1., 0.13, f.below.w);
+    let enclosed = s.open * mix(1., 0.13, f.below.w);
+    let open = enclosed * hill.y;
     let f0 = mix(vec3f(0.04), s.albedo, s.metal);
     let body = s.albedo * (1. - s.metal);
     let facing = dot(s.normal, f.caster.xyz);
@@ -307,7 +313,7 @@ fn lit(s: Surface) -> vec3f {
     let behind = saturate1(-facing * 0.6 + 0.4) * (0.35 + 0.65 * pow(saturate1(-dot(v, f.caster.xyz)), 3.));
     light += body * vec3f(1.05, 1.1, 0.6) * f.sunlight.rgb * s.through * behind * sun;
     light += specular(s.normal, v, f.caster.xyz, s.rough, f0) * f.sunlight.rgb * PI * sun;
-    light += body * mix(f.below.rgb, f.above.rgb, s.normal.y * 0.5 + 0.5) * open;
+    light += body * skylight(s.normal.y, hill.y) * enclosed;
     let nv = saturate1(dot(s.normal, v));
     light += mirrored(reflect(-v, s.normal), s.rough) * sheen(f0, s.rough, nv) * open;
     return light + lamplight(s, v, f0) + s.glow;

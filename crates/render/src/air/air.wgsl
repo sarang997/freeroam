@@ -95,7 +95,7 @@ fn puff_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     let ray = normalize(at);
     // Thin dust lights up when the sun stands behind it.
     let toward = 0.42 + 0.5 * pow(max(dot(ray, f.caster.xyz), 0.), 4.);
-    var light = f.sunlight.rgb * sun * toward + (f.above.rgb * 0.7 + f.below.rgb * 0.3) * hill.y * mix(1., 0.13, f.below.w);
+    var light = f.sunlight.rgb * sun * toward + skylight(0.4, hill.y) * mix(1., 0.13, f.below.w);
     light += headlamps(at, vec3f(0.)) * 1.3;
     let fade = smoothstep(0., 0.08, t) * square(1. - t) * smoothstep(0.4, 1.6, length(at));
     return Out(f.clip_from_rel * vec4f(rel, 1.), q, exposed(aerial(p.colour * light, at)), vec4f(p.opacity * fade, p.luck, p.wet, 0.));

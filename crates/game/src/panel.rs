@@ -1,5 +1,6 @@
 //! Atlas's panels over the picture: title, buttons, guide, map, light and air, and the frame inspector.
 use crate::choices::Choices;
+use crate::light::{self, Lighting};
 use crate::stage::{Bookmark, Sky, Stage, TRUCKS};
 use egui::{self as e, pos2, vec2, Align2, Color32 as C, RichText as R};
 use glam::DVec2;
@@ -83,7 +84,11 @@ fn glass() -> e::Frame {
 fn button(ui: &mut e::Ui, name: &str, on: bool) -> bool {
     let r = ui.add(e::Button::new(R::new(name).size(13.).color(if on { INK } else { TEXT })).fill(if on { GOLD } else { C::from_rgb(44, 63, 69) }).corner_radius(6.));
     // Lets a test press it by its name.
-    ui.data_mut(|d| d.insert_temp(e::Id::new(name), r.rect));
+    let window = ui.clip_rect();
+    ui.data_mut(|d| {
+        d.insert_temp(e::Id::new(name), r.rect);
+        d.insert_temp(e::Id::new((name, "window")), window);
+    });
     r.clicked()
 }
 
@@ -222,6 +227,7 @@ impl Panel {
     }
 
     pub fn show(&mut self, ctx: &e::Context, stage: &mut Stage, info: &Info) {
+        stage.lighting = self.choices.lighting;
         self.elapsed += info.dt;
         self.samples += 1;
         if self.elapsed >= 0.45 {
@@ -462,6 +468,30 @@ impl Panel {
                 ui.add(e::Slider::new(&mut sky.clouds, 0.0..=1.).text("Clouds"));
                 ui.add(e::Slider::new(&mut sky.wind, 0.0..=1.).text("Wind"));
                 ui.add(e::Slider::new(&mut sky.snow, 1200.0..=6600.).text("Snow m"));
+                ui.separator();
+                ui.label(tag("PICTURE"));
+                let l = &mut self.choices.lighting;
+                ui.horizontal(|ui| {
+                    if button(ui, "Automatic eye", l.adapts) {
+                        l.adapts = !l.adapts;
+                    }
+                    if button(ui, "Reset picture", false) {
+                        *l = Lighting::default();
+                    }
+                });
+                for (value, (least, most), name) in [
+                    (&mut l.exposure, light::EXPOSURE, "Exposure"),
+                    (&mut l.ambient, light::AMBIENT, "Ambient light"),
+                    (&mut l.contrast, light::CONTRAST, "Contrast"),
+                    (&mut l.saturation, light::SATURATION, "Saturation"),
+                    (&mut l.warmth, light::WARMTH, "Warmth"),
+                ] {
+                    let there = ui.add(e::Slider::new(value, least..=most).text(name));
+                    // Lets a test press the first part of its rail.
+                    let rail = e::Rect::from_min_size(there.rect.min, vec2(50., there.rect.height()));
+                    ui.ctx().data_mut(|d| d.insert_temp(e::Id::new(name), rail));
+                }
+                stage.lighting = *l;
                 ui.separator();
                 ui.label(tag("SOUND"));
                 if ui.add(e::Slider::new(&mut self.choices.volume, 0.0..=1.).text("Volume")).changed() {

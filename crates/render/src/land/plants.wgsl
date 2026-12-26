@@ -166,7 +166,7 @@ fn pine(v: Far) -> vec4f {
     let shade = (0.27 + branch.r * 1.04) * (1.31 - 0.67 * v.uv.y);
     var sun = v.up.x;
     if length(v.rel) < 260. { sun *= sun_near(v.rel, f.caster.xyz); }
-    let light = f.above.rgb * v.up.y + f.sunlight.rgb * sun * (diffuse + rim * 0.6 + 0.09);
+    let light = skylight(1., v.up.y) + f.sunlight.rgb * sun * (diffuse + rim * 0.6 + 0.09);
     return vec4f(finish(base * shade * light, v.rel).rgb, alpha);
 }
 

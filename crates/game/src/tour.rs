@@ -194,10 +194,70 @@ pub fn portraits(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The same places at the same hours every time, to compare how they look. Nobody else is on the road.
+const LOOKS: [(&str, &str, f32); 20] = [
+    ("kullu_town", "Kullu", 10.),
+    ("kullu_town_late", "Kullu", 16.6),
+    ("manali_town", "Manali", 9.),
+    ("kasol_shade", "Kasol", 7.6),
+    ("narkanda_forest", "Narkanda", 14.),
+    ("marhi_noon", "Marhi", 12.),
+    ("kaza_desert", "Kaza", 13.),
+    ("delhi_plains", "Delhi", 11.),
+    ("valley_0630", "Patlikuhal", 6.5),
+    ("valley_0900", "Patlikuhal", 9.),
+    ("valley_1230", "Patlikuhal", 12.5),
+    ("valley_1730", "Patlikuhal", 17.5),
+    ("valley_1840", "Patlikuhal", 18.67),
+    ("valley_2200", "Patlikuhal", 22.),
+    ("night_kullu", "Kullu", 22.),
+    ("ridges_0900", "^Rohtang La", 9.),
+    ("ridges_1730", "^Rohtang La", 17.5),
+    ("ridges_2200", "^Rohtang La", 22.),
+    ("air_kullu", "^Kullu", 10.),
+    ("winter_sunrise", "*", 0.),
+];
+
+/// Takes each of `LOOKS`, or only those whose names contain one of the words in `only`. `^` looks from the air, and `*` is the winter preset.
+pub fn looks(folder: &str, only: &str) -> anyhow::Result<()> {
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), "Kullu", "Manali", 10.)?;
+    stage.traffic_shown = false;
+    let shot = Capture::new(&handle.device, [1600, 900]);
+    let mut input = Input::default();
+    input.press(winit::keyboard::KeyCode::Space, false);
+    for (name, place, hour) in LOOKS.into_iter().filter(|l| only.split(',').any(|o| l.0.contains(o))) {
+        stage.hour = hour;
+        let bare = place.trim_start_matches('^');
+        if place == "*" {
+            stage.winter_ridge();
+        } else {
+            let (x, z) = crate::stage::place_of(&stage.drive.land, bare).ok_or_else(|| anyhow::anyhow!("there is no place called {bare}"))?;
+            anyhow::ensure!(stage.set_off(x, z), "no road to {bare}");
+            stage.drive.flow = None;
+            if bare != place {
+                let k = stage.drive.land.data.places.iter().position(|p| p.name == bare).unwrap_or(0);
+                stage.visit(k);
+            }
+        }
+        // Long enough for the ground to arrive and the eye to get used to the light.
+        for _ in 0..150 {
+            stage.advance(1. / 60., &mut input);
+            stage.draw(&shot.view, shot.size, 1. / 60.);
+            handle.device.poll(wgpu::Maintain::Wait);
+        }
+        shot.save(&handle, &Path::new(folder).join(format!("{name}.png")))?;
+        println!("{name}: the ground looks {:.3} bright", stage.renderer.seen().unwrap_or(0.));
+    }
+    Ok(())
+}
+
 /// Presses the buttons of the panels by name, checks what they do, and takes a picture after each.
 pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
     use crate::overlay::Overlay;
     use crate::panel::Info;
+    use render::ground::Study;
     use egui::{Event, Id, PointerButton, Rect};
     use winit::keyboard::KeyCode as K;
     let gpu = Gpu::new(&Gpu::instance(), None)?;
@@ -227,9 +287,11 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
         Type(&'static str),
     }
     use Do::{Key, Press, Type};
-    let steps: [(&str, &[Do], u32); 17] = [
+    let steps: [(&str, &[Do], u32); 19] = [
         ("drive", &[], 40),
         ("light", &[Press("Light   L"), Press("Stats   I")], 60),
+        ("picture", &[Press("Exposure"), Press("Ambient light"), Press("Contrast"), Press("Saturation"), Press("Warmth"), Press("Automatic eye")], 40),
+        ("reset", &[Press("Reset picture")], 90),
         ("mist", &[Press("Mist"), Press("Dawn"), Press("Fly   F")], 120),
         ("winter", &[Press("Winter"), Press("Noon"), Key(K::Digit2)], 260),
         ("lod", &[Press("Valley"), Press("LOD"), Key(K::Digit1)], 260),
@@ -250,7 +312,19 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
         for d in doing {
             match d {
                 Press(what) => {
-                    let rect: Rect = overlay.ctx.data(|d| d.get_temp(Id::new(*what))).ok_or_else(|| anyhow::anyhow!("there is no {what}"))?;
+                    let find = |overlay: &Overlay| overlay.ctx.data(|d| d.get_temp::<Rect>(Id::new(*what))).ok_or_else(|| anyhow::anyhow!("there is no {what}"));
+                    let mut rect = find(&overlay)?;
+                    // A panel that scrolls may hide it.
+                    if let Some(window) = overlay.ctx.data(|d| d.get_temp::<Rect>(Id::new((*what, "window")))).filter(|w| !w.contains(rect.center())) {
+                        let delta = egui::vec2(0., window.center().y - rect.center().y);
+                        run(&mut overlay, &mut stage, vec![Event::PointerMoved(window.center())]);
+                        run(&mut overlay, &mut stage, vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers: Default::default() }]);
+                        for _ in 0..40 {
+                            run(&mut overlay, &mut stage, vec![]);
+                        }
+                        rect = find(&overlay)?;
+                        anyhow::ensure!(window.contains(rect.center()), "{what} stays out of sight");
+                    }
                     let pos = rect.center();
                     let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
                     run(&mut overlay, &mut stage, vec![Event::PointerMoved(pos)]);
@@ -276,6 +350,20 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
         }
         shot.save(&handle, Path::new(&format!("out/preview/panel_{name}.png")))?;
         let eye = stage.fly.as_ref().map(|f| f.eye.as_ivec3());
+        let study = match name {
+            "lod" => Study::Levels,
+            "wire" => Study::Wire,
+            "relief" => Study::Relief,
+            _ => Study::Land,
+        };
+        anyhow::ensure!(stage.study == study, "{name} shows {:?}", stage.study);
+        let (now, usual) = (stage.lighting, crate::light::Lighting::default());
+        if name == "picture" {
+            let changed = now.exposure != usual.exposure && now.ambient != usual.ambient && now.contrast != usual.contrast && now.saturation != usual.saturation && now.warmth != usual.warmth && !now.adapts;
+            anyhow::ensure!(changed, "a slider did nothing: {now:?}");
+        } else {
+            anyhow::ensure!(now == usual, "the picture stays changed after {name}");
+        }
         if let "kasol" | "anywhere" = name {
             anyhow::ensure!(stage.fly.is_none() && stage.chosen == 3 && stage.truck_stands(), "the truck did not set off from {name}");
         }

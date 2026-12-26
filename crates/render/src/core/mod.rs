@@ -5,6 +5,7 @@ mod daylight;
 mod gpu;
 mod instances;
 mod lights;
+mod meter;
 mod noise;
 mod pipeline;
 mod post;

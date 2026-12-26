@@ -3,6 +3,7 @@ use crate::camera::ChaseCamera;
 use crate::drive::{wheel_places, Drive, Pilot};
 use crate::fly::{Fly, Wish};
 use crate::input::Input;
+use crate::light::{Eye, Lighting};
 use crate::sound::Scene;
 use glam::{DVec2, DVec3, Vec3};
 use sim::Gaze;
@@ -125,6 +126,10 @@ pub struct Stage {
     pub fly: Option<Fly>,
     pub hour: f32,
     pub sky: Sky,
+    pub lighting: Lighting,
+    pupil: Eye,
+    /// Where the last picture was taken from, and when.
+    seen_from: (DVec3, f32),
     /// Height of the fog, which follows the floor of the valley.
     deck: f32,
     pub study: Study,
@@ -174,7 +179,7 @@ impl Stage {
             }
         }
         let shader = Shader::new(ground.map.clone());
-        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, chosen: 0, moved: 0, ground, things, truck, traffic, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25 };
+        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, lighting: Lighting::default(), pupil: Eye::default(), seen_from: (DVec3::ZERO, hour), deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, chosen: 0, moved: 0, ground, things, truck, traffic, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25 };
         stage.drive.open_road(hour);
         stage.settle();
         Ok(stage)
@@ -473,6 +478,13 @@ impl Stage {
             ..Air::default()
         };
         let night = !(6.4..18.2).contains(&self.hour);
+        let day = sun_at(self.hour).y;
+        let jumped = eye.distance(self.seen_from.0) > 60. || (self.hour - self.seen_from.1).abs() > 0.25;
+        self.seen_from = (eye, self.hour);
+        let gain = self.pupil.look(self.renderer.seen(), ((0.1 - day) / 0.16).clamp(0., 1.), dt as f32, jumped);
+        let light = self.lighting;
+        let look = &mut self.renderer.core.settings.look;
+        (look.contrast, look.saturation, look.warmth) = (light.contrast, light.saturation, light.warmth);
         let state = FrameState {
             camera: Camera { eye, forward, fov, ..Default::default() },
             focus,
@@ -481,7 +493,8 @@ impl Stage {
             hour: self.hour,
             air,
             headlamps: night.then(|| Headlamps { at: at + (turn * Vec3::new(0., 0.45, 2.05)).as_dvec3(), toward: turn * Vec3::new(0., -0.05, 1.).normalize(), power: 1. }),
-            exposure: 1.32,
+            exposure: 1.32 * light.exposure.exp2() * if light.adapts { gain } else { 1. },
+            ambient: light.ambient,
             shade,
             ..Default::default()
         };

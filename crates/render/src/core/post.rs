@@ -10,6 +10,11 @@ pub struct Look {
     pub bloom: f32,
     pub sharpen: f32,
     pub vignette: f32,
+    /// Around a middle grey. 1 is how the film is meant to look.
+    pub contrast: f32,
+    pub saturation: f32,
+    /// From -1, cold, to 1, warm.
+    pub warmth: f32,
 }
 
 impl Default for Look {
@@ -18,6 +23,9 @@ impl Default for Look {
             bloom: 0.045,
             sharpen: 0.22,
             vignette: 0.2,
+            contrast: 1.,
+            saturation: 1.,
+            warmth: 0.,
         }
     }
 }
@@ -32,6 +40,7 @@ pub struct Post {
     develop: w::RenderPipeline,
     encode: bool,
     chain: Vec<w::TextureView>,
+    smallest: Option<w::Texture>,
     groups: Vec<w::BindGroup>,
     last: Option<w::BindGroup>,
 }
@@ -132,19 +141,25 @@ impl Post {
             }),
             setup: d.create_buffer(&w::BufferDescriptor {
                 label: Some("post"),
-                size: 32,
+                size: 64,
                 usage: w::BufferUsages::UNIFORM | w::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
             chain: vec![],
+            smallest: None,
             groups: vec![],
             last: None,
         }
     }
 
+    /// The last picture on the way down, which nothing is drawn over.
+    pub fn smallest(&self) -> Option<&w::Texture> {
+        self.smallest.as_ref()
+    }
+
     /// Makes room for a picture of another size.
     pub fn resize(&mut self, d: &w::Device, scene: &w::TextureView, size: [u32; 2]) {
-        self.chain = (1..=STEPS)
+        let pictures: Vec<w::Texture> = (1..=STEPS)
             .map(|i| {
                 d.create_texture(&w::TextureDescriptor {
                     label: Some("bloom"),
@@ -157,12 +172,13 @@ impl Post {
                     sample_count: 1,
                     dimension: w::TextureDimension::D2,
                     format: HDR,
-                    usage: w::TextureUsages::RENDER_ATTACHMENT | w::TextureUsages::TEXTURE_BINDING,
+                    usage: w::TextureUsages::RENDER_ATTACHMENT | w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::COPY_SRC,
                     view_formats: &[],
                 })
-                .create_view(&Default::default())
             })
             .collect();
+        self.chain = pictures.iter().map(|t| t.create_view(&Default::default())).collect();
+        self.smallest = pictures.into_iter().next_back();
         let group = |source: &w::TextureView, bloom: &w::TextureView| {
             d.create_bind_group(&w::BindGroupDescriptor {
                 label: Some("post"),
@@ -258,6 +274,9 @@ impl Post {
         time: f32,
         stamps: Option<w::RenderPassTimestampWrites>,
     ) {
+        // Warmer or colder, and as bright as before.
+        let tint = glam::Vec3::new(0.16, 0.01, -0.24) * look.warmth.clamp(-1., 1.);
+        let balance = tint.exp() / tint.exp().dot(glam::Vec3::new(0.2126, 0.7152, 0.0722));
         queue.write_buffer(
             &self.setup,
             0,
@@ -270,6 +289,14 @@ impl Post {
                 self.encode as u8 as f32,
                 size[0] as f32,
                 size[1] as f32,
+                balance.x,
+                balance.y,
+                balance.z,
+                look.contrast,
+                look.saturation,
+                0.,
+                0.,
+                0.,
             ]),
         );
         let mut pass = enc.begin_render_pass(&w::RenderPassDescriptor {

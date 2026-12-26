@@ -3,6 +3,7 @@ use super::{
     camera::planes_of,
     clouds::Clouds,
     lights::{LightGrid, CELL, GRID},
+    meter::Meter,
     noise,
     pipeline::{Kind, Paint},
     post::{Look, Post},
@@ -85,6 +86,8 @@ pub struct FrameState {
     pub dark: f32,
     /// How far the eye has got used to the light, times the exposure of the hour. 1 is neutral, 0 counts as 1.
     pub exposure: f32,
+    /// Multiplies light that does not come straight from the sun. 0 counts as 1.
+    pub ambient: f32,
     pub headlamps: Option<Headlamps>,
     pub shade: Shade,
 }
@@ -132,6 +135,7 @@ struct Frame {
     lamp_to: Vec4,
     grid: Vec4,
     size: Vec4,
+    around: Vec4,
 }
 /// Room for one copy of the frame. Copies are chosen by offset, which has to be a multiple of 256.
 const STRIDE: u64 = 768;
@@ -169,6 +173,7 @@ pub struct Renderer {
     lights: LightGrid,
     lamps: Lamps,
     post: Post,
+    meter: Meter,
     timer: Option<Timer>,
     frame: w::Buffer,
     /// One for each way in which the three maps of the sky can be bound.
@@ -383,6 +388,7 @@ impl Renderer {
         });
         let out = Self {
             post: Post::new(&gpu, target),
+            meter: Meter::new(),
             timer: Timer::new(&gpu),
             core,
             shadows,
@@ -482,6 +488,11 @@ impl Renderer {
         );
     }
 
+    /// How bright the ground in the picture is before `FrameState::exposure`, a few frames ago.
+    pub fn seen(&self) -> Option<f32> {
+        self.meter.latest
+    }
+
     /// Milliseconds on the graphics card, of the latest frame that was measured.
     pub fn times(&self) -> Option<PassTimes> {
         self.timer.as_ref().and_then(|t| t.latest)
@@ -521,6 +532,9 @@ impl Renderer {
             scene: make("scene", HDR, 1, w::TextureUsages::TEXTURE_BINDING),
         };
         self.post.resize(d, &targets.scene, gpu_size);
+        if let Some(t) = self.post.smallest() {
+            self.meter.resize(d, [t.width(), t.height()]);
+        }
         self.targets = Some(targets);
     }
 
@@ -689,6 +703,10 @@ impl Renderer {
             }
         }
         self.post.bloom(&mut enc, &mut self.timer);
+        if let Some(t) = self.post.smallest() {
+            let gain = if state.exposure > 0. { state.exposure } else { 1. };
+            self.meter.copy(gpu.0, &mut enc, t, self.number, gain);
+        }
         let stamps = self
             .timer
             .as_mut()
@@ -704,6 +722,7 @@ impl Renderer {
             stamps,
         );
         gpu.1.submit([enc.finish()]);
+        self.meter.submitted();
         if let Some(t) = &mut self.timer {
             t.submitted(gpu.1);
         }
@@ -723,7 +742,10 @@ impl Renderer {
         let (light, air, eye) = (&view.light, &state.air, view.camera.eye);
         let wrap = |v: f64| v.rem_euclid(WRAP) as f32;
         let strong = light.sun_strength / std::f32::consts::PI;
-        let shade = light.shade_strength / std::f32::consts::PI;
+        let ambient = if state.ambient > 0. { state.ambient } else { 1. };
+        let shade = light.shade_strength / std::f32::consts::PI * ambient;
+        // Where hills hide the sky one sees the hills: some of them in the sun, all of them under the sky.
+        let around = light.sun_colour * Vec3::new(0.86, 1., 0.68) * strong * ambient * 0.13 + light.shade * shade * 0.24;
         // Haze per metre when something fills the air, where `least` metres are all that can be seen at the worst.
         let thick = |share: f32, least: f32| {
             if share <= 0. {
@@ -806,6 +828,7 @@ impl Renderer {
             lamp_to: lamp.toward.normalize_or(Vec3::Z).extend(0.),
             grid: Vec4::new(corner[0], corner[1], CELL, GRID as f32),
             size: Vec4::new(width, height, 1. / width, 1. / height),
+            around: around.extend(0.),
         };
         let mut bytes = [0u8; STRIDE as usize * (1 + CASCADES)];
         for copy in 0..=CASCADES {
