@@ -20,9 +20,8 @@ fn value(x: f32, z: f32, n: u32) -> f32 {
     row(j) * (1. - b) + row(j + 1) * b
 }
 fn detail() -> Vec<u8> {
-    let mut bytes = vec![];
-    let mut dim = 512;
-    let mut level: Vec<[u8; 4]> = (0..dim * dim)
+    let dim = 512;
+    let level: Vec<[u8; 4]> = (0..dim * dim)
         .into_par_iter()
         .map(|i| {
             let (x, z) = ((i % dim) as f32 / 512., (i / dim) as f32 / 512.);
@@ -39,27 +38,53 @@ fn detail() -> Vec<u8> {
             ]
         })
         .collect();
-    loop {
+    mip_chain(level, dim, dim, 10)
+}
+
+/// Each level follows the previous one in the upload buffer. The offline
+/// tree baker stores zero RGB on transparent pixels for coverage filtering.
+fn mip_chain(mut level: Vec<[u8; 4]>, mut w: usize, mut h: usize, count: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(w * h * 4 * 4 / 3 + 16);
+    for l in 0..count {
         bytes.extend_from_slice(bytemuck::cast_slice(&level));
-        if dim == 1 {
+        if l + 1 == count {
             break;
         }
-        let prev = dim;
-        dim /= 2;
-        level = (0..dim * dim)
+        let stride = w;
+        w /= 2;
+        h /= 2;
+        level = (0..w * h)
             .map(|i| {
-                let a = 2 * ((i / dim) * prev + i % dim);
+                let a = 2 * ((i / w) * stride + i % w);
                 std::array::from_fn(|c| {
-                    ([a, a + 1, a + prev, a + prev + 1]
+                    let sum = [a, a + 1, a + stride, a + stride + 1]
                         .iter()
                         .map(|&p| level[p][c] as u32)
-                        .sum::<u32>()
-                        / 4) as u8
+                        .sum::<u32>();
+                    ((sum + 2) / 4) as u8
                 })
             })
             .collect();
     }
     bytes
+}
+fn material(bytes: &[u8], w: usize, h: usize, levels: usize) -> Vec<u8> {
+    let mut input = png::Decoder::new(bytes)
+        .read_info()
+        .expect("embedded material");
+    let mut texels = vec![[0u8; 4]; w * h];
+    let frame = input
+        .next_frame(bytemuck::cast_slice_mut(&mut texels))
+        .expect("packed material");
+    assert_eq!(
+        (
+            frame.width as usize,
+            frame.height as usize,
+            frame.color_type
+        ),
+        (w, h, png::ColorType::Rgba)
+    );
+    mip_chain(texels, w, h, levels)
 }
 pub fn bind(g: &Gpu, t: &Atlas, uniform: &w::Buffer) -> (w::BindGroupLayout, w::BindGroup) {
     let d = &g.device;
@@ -92,6 +117,52 @@ pub fn bind(g: &Gpu, t: &Atlas, uniform: &w::Buffer) -> (w::BindGroupLayout, w::
         10,
         &detail(),
     );
+    let scans = [
+        (
+            "cliff",
+            include_bytes!("../../assets/materials/cliff_side.png").as_slice(),
+        ),
+        (
+            "alpine",
+            include_bytes!("../../assets/materials/aerial_rocks_02.png").as_slice(),
+        ),
+        (
+            "meadow",
+            include_bytes!("../../assets/materials/aerial_grass_rock.png").as_slice(),
+        ),
+        (
+            "conifers",
+            include_bytes!("../../assets/materials/conifers.png").as_slice(),
+        ),
+        (
+            "riverbed",
+            include_bytes!("../../assets/materials/river_small_rocks.png").as_slice(),
+        ),
+    ];
+    let maps: Vec<_> = scans
+        .par_iter()
+        .map(|&(name, data)| {
+            let (width, levels) = if name == "conifers" {
+                (2048, 8)
+            } else {
+                (1024, 11)
+            };
+            texture(
+                name,
+                w::TextureFormat::Rgba8Unorm,
+                [width, 1024],
+                levels as u32,
+                &material(data, width, 1024, levels),
+            )
+        })
+        .collect();
+    let flow = texture(
+        "river velocities",
+        w::TextureFormat::Rg8Unorm,
+        t.dims,
+        1,
+        bytemuck::cast_slice(&t.flow),
+    );
     let sampler = |a| {
         d.create_sampler(&w::SamplerDescriptor {
             address_mode_u: a,
@@ -105,7 +176,7 @@ pub fn bind(g: &Gpu, t: &Atlas, uniform: &w::Buffer) -> (w::BindGroupLayout, w::
     let clamp = sampler(w::AddressMode::ClampToEdge);
     let [earth, normals] = atlas(g, t, &clamp);
     let repeat = sampler(w::AddressMode::Repeat);
-    let entries: [_; 6] = std::array::from_fn(|i| w::BindGroupLayoutEntry {
+    let entries: [_; 12] = std::array::from_fn(|i| w::BindGroupLayoutEntry {
         binding: i as u32,
         visibility: w::ShaderStages::VERTEX_FRAGMENT,
         count: None,
@@ -115,7 +186,7 @@ pub fn bind(g: &Gpu, t: &Atlas, uniform: &w::Buffer) -> (w::BindGroupLayout, w::
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
-            1..=3 => w::BindingType::Texture {
+            1..=3 | 6..=11 => w::BindingType::Texture {
                 sample_type: w::TextureSampleType::Float { filterable: true },
                 view_dimension: w::TextureViewDimension::D2,
                 multisampled: false,
@@ -134,6 +205,12 @@ pub fn bind(g: &Gpu, t: &Atlas, uniform: &w::Buffer) -> (w::BindGroupLayout, w::
         w::BindingResource::TextureView(&noise),
         w::BindingResource::Sampler(&clamp),
         w::BindingResource::Sampler(&repeat),
+        w::BindingResource::TextureView(&maps[0]),
+        w::BindingResource::TextureView(&maps[1]),
+        w::BindingResource::TextureView(&maps[2]),
+        w::BindingResource::TextureView(&maps[3]),
+        w::BindingResource::TextureView(&flow),
+        w::BindingResource::TextureView(&maps[4]),
     ];
     let entries: Vec<_> = resources
         .into_iter()

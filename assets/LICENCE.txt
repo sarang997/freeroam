@@ -25,3 +25,11 @@ Land cover, from ESA WorldCover 2021 v200
 The file is compressed with gzip. In the source of the game, packages/world/src/himachal/pack.ts
 reads and writes the format, and the scripts in tools/himachal make the file from the map data.
 The file is not suited to navigation.
+
+Atlas surface materials, separate from the map
+  Scans from Poly Haven, CC0 1.0, https://polyhaven.com/license
+  https://polyhaven.com/a/cliff_side
+  https://polyhaven.com/a/river_small_rocks
+  https://polyhaven.com/a/aerial_rocks_02
+  https://polyhaven.com/a/aerial_grass_rock
+  Packed normal, luminance and occlusion data from the 1K maps.

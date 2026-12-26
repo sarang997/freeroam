@@ -13,7 +13,7 @@ struct Surface {
     let morph=smoothstep(f.lod.x,f.lod.y,metric);
     let xz=min(point-vec2f(grid&vec2u(1u))*cell*morph,f.bounds.xy+f.bounds.zw);
     let sample=textureSampleLevel(earth,linear_clamp,uv(xz),0.);
-    let y=sample.x;
+    let y=sample.x+relief(xz,sample,textureSampleLevel(slope,linear_clamp,uv(xz),0.));
     let p=vec3f(xz.x,y,xz.y);
     return Surface(f.vp*vec4f(p-f.eye.xyz,1.),p,tile.w);
 }
@@ -32,55 +32,97 @@ struct Surface {
     let ray=eye/dist;
     let dir=f.sunlight.xyz;
     let day=f.sunlight.w;
-    let sunHeight=asin(clamp(dir.y,-1.,1.));
-    let ridge=select(light.a,light.b,dir.x>0.)*1.570796;
-    let visibility=smoothstep(-0.045,0.065,sunHeight-ridge);
+    let canopy=mix(1.,shadeAt(p),solarVisibility(light));
+    let sun=solarVisibility(light)*cloudShade(p.xz)*canopy;
     let g=turbulence((p.xz+vec2f(p.y*0.38,-p.y*0.61))/1700.);
     let grit=turbulence((p.xz+vec2f(p.y*0.35,p.y*0.51))/188.);
     let tiny=turbulence(p.xz/39.);
-    let skyCover=turbulence(p.xz/12500.+f.climate.w*vec2f(0.0008,0.00025)).r;
-    let shade=1.-0.55*smoothstep(0.8,1.02,skyCover+f.climate.y*0.55);
-    let mottling=(g.r-0.5)*0.44+(grit.r-0.5)*0.23;
-    let vegetation=mix(biome.g,data.g,0.30);
-
-    let strata=turbulence((vec2f(p.x*0.7+p.z*0.7,p.y*2.1+p.x*0.37-p.z*0.15)+warp*0.31)/112.);
+    // Blend scanned detail in different projections. Side projections
+    // preserve strata on cliff faces while meadow detail stays horizontal.
+    let xy=vec2f(p.x-0.21*p.z,-p.y+0.19*p.x-0.09*p.z);
+    let zy=vec2f(p.z+0.38*p.x,-p.y-0.15*p.z+0.09*p.x);
+    let steepX=textureSample(cliff,repeat_noise,zy/vec2f(79.,61.));
+    let steepZ=textureSample(cliff,repeat_noise,xy/vec2f(64.,46.));
+    let slabs=mix(steepZ,steepX,smoothstep(-0.27,0.27,abs(h.x)-abs(h.y)));
+    let face=p.xz+vec2f(0.14,-0.17)*p.y;
+    let crags=textureSample(granite,repeat_noise,(face+warp*0.13)/179.);
+    let chips=textureSample(granite,repeat_noise,vec2f(face.y,-face.x)/27.);
+    let grass=textureSample(turf,repeat_noise,p.xz/79.);
+    let field=textureSample(turf,repeat_noise,(face+warp*0.36)/426.);
+    let mottling=(g.r-0.5)*0.47+(grit.r-0.5)*0.22+(field.b-0.5)*0.30;
+    let vegetation=mix(biome.g,data.g,0.38);
     let arid=smoothstep(4300.,11300.,p.x)*smoothstep(350.,650.,p.y);
-    let rock=1.-smoothstep(0.72,0.946,normal.y+mottling*0.64);
-    let green=smoothstep(0.04,0.75,vegetation+mottling*1.35);
+    let tilt=length(h);
+    let rock=smoothstep(0.24,0.61,tilt-mottling*0.4+0.24*(0.5-crags.b)+arid*0.18);
+    let green=smoothstep(0.01,0.66,vegetation+mottling*1.56);
     let alpine=smoothstep(565.,860.,p.y+100.*mottling);
-    let earthTint=mix(vec3f(0.55,0.405,0.285),vec3f(0.51,0.49,0.37),g.b);
-    let meadow=mix(earthTint,vec3f(0.46,0.52,0.235),green);
-    let forest=mix(meadow,vec3f(0.095,0.235,0.155),smoothstep(0.53,0.96,vegetation+mottling));
-    var albedo=mix(forest,vec3f(0.43,0.39,0.335),alpine*0.72);
-    albedo=mix(albedo,vec3f(0.48,0.45,0.40)*(.8+grit.g*.4),smoothstep(.63,1.,biome.a));
-    albedo=mix(albedo,vec3f(.57,.424,.311),arid*0.8);
-    let stone=mix(vec3f(0.245,0.23,0.22),vec3f(0.51,0.47,0.435),g.b);
-    albedo=mix(albedo,stone*(0.67+0.6*strata.r+0.1*strata.b),rock);
-    let snowHeight=p.y-f.climate.z-205.*arid+170.*mottling+96.*(normal.y-0.88)-min(data.g,0.)*200.;
-    let snow=smoothstep(-25.,48.,snowHeight)*smoothstep(0.53,0.82,normal.y+mottling);
-    albedo=mix(albedo,vec3f(0.93,0.96,1.),snow);
-    let detail=(grit.yz-0.5)*0.34+(tiny.yz-0.5)*0.18;
-    let ridges=(strata.rg-0.5)*rock*0.6;
-    let n=normalize(normal+vec3f(detail.x+ridges.x,0.,detail.y+ridges.y)*(0.55+rock)*(1.-snow*0.7));
-    let diffuse=max(dot(n,dir),0.)*visibility*shade;
-    let fill=vec3f(0.47,0.59,0.76)*(0.73+normal.y*0.27)*(0.26+day*0.74);
-    let key=mix(vec3f(0.87,0.77,0.62),vec3f(1.13,0.56,0.26),dusk());
-    let grain=1.+(tiny.g-0.5)*0.095+(g.r-0.5)*0.47+(grit.r-0.5)*0.35+(tiny.r-0.5)*0.23;
-    var colour=albedo*(fill+key*diffuse)*grain;
-    if f.mode.w>0. && dist<655. && data.g>0.54 {
-        // Soft contact around the base of each nearby stand. The same hash
-        // places the matching crown in the instanced forest pass.
-        let cell=floor(p.xz/7.);
+    let earthTint=mix(vec3f(0.52,0.389,0.255),vec3f(0.52,0.47,0.34),g.r);
+    let meadow=mix(earthTint,vec3f(0.43,0.479,0.208),green);
+    let woody=smoothstep(0.38,0.91,vegetation+mottling)*(1.-alpine);
+    let forest=mix(meadow,vec3f(0.097,0.193,0.119),woody);
+    var albedo=mix(forest,vec3f(0.52,0.429,0.32),alpine*0.77);
+    albedo=mix(albedo,vec3f(0.405,0.367,0.25),smoothstep(0.42,1.,biome.a)*0.64);
+    albedo=mix(albedo,vec3f(0.63,0.47,0.34),arid*0.87);
+    let stone=mix(vec3f(0.305,0.292,0.284),vec3f(0.529,0.486,0.432),g.r);
+    let fractured=mix(crags,slabs,0.17+0.47*tilt);
+    let material=mix(mix(grass,field,0.28),fractured,rock);
+    albedo=mix(albedo,stone+arid*vec3f(0.124,0.061,0.025),rock);
+    let exposed=(crags.b-0.5)*0.27+(chips.b-0.5)*0.13+mottling*0.45;
+    let snowHeight=p.y-f.climate.z-162.*arid+137.*mottling+90.*(normal.y-0.88)-min(data.g,0.)*134.;
+    let snow=smoothstep(-20.,32.,snowHeight+exposed*99.)*(1.-smoothstep(0.46,0.77,tilt-exposed));
+    albedo=mix(albedo,vec3f(0.86,0.912,0.98),snow);
+    let micro=(material.rg-0.5)*1.53+(chips.rg-0.5)*0.69+(tiny.gb-0.5)*0.19;
+    let bump=micro*(0.46+rock*1.55)*(1.-snow*0.66);
+    let n=normalize(normal+vec3f(bump.x,0.,bump.y));
+    let diffuse=max(0.,dot(n,dir))*sun;
+    let ao=(0.46+0.54*material.a)*(1.-min(0.42,0.52*(light.b+light.a)));
+    let fill=vec3f(0.478,0.572,0.686)*(0.74+normal.y*0.26)*(0.22+day*0.78)*ao*(0.81+0.19*canopy);
+    let grain=1.+(material.b-0.5)*0.99+(chips.b-0.5)*0.39+(g.r-0.5)*0.38+(grit.r-0.5)*0.24;
+    let textureLight=mix(grain,0.99+0.11*(grain-0.99),snow);
+    var colour=albedo*(fill+sunColour()*diffuse)*textureLight;
+    if f.mode.w>0. && dist<1380. && data.g>0.32 {
+        let cell=floor(p.xz/pineSpacing());
         let tree=hash3(cell);
-        let r=length(fract(p.xz/7.)-tree.xy);
-        let fade=(1.-smoothstep(465.,655.,dist))*(1.-smoothstep(590.,740.,p.y));
-        let shadow=(1.-smoothstep(0.,0.49,r))*step(0.54+0.30*tree.z,data.g);
-        colour*=1.-0.62*shadow*fade;
+        let offset=fract(p.xz/pineSpacing())-(0.09+0.82*tree.xy);
+        let fade=1.-smoothstep(638.+tree.x*282.,1080.+tree.x*282.,dist);
+        let shade=length((offset+vec2f(dir.x*0.27,0.))*vec2f(0.65,1.));
+        let grouping=textureSampleLevel(noise,repeat_noise,p.xz/420.,1.).r;
+        let shadow=(1.-smoothstep(0.04,0.48,shade))*step(tree.z,min(coverage(data,p.y),smoothstep(0.16,0.535,grouping+0.09)));
+        colour*=1.-(0.47)*shadow*fade;
     }
-    let wet=smoothstep(0.27,0.52,data.b);
-    let fresnel=pow(1.-clamp(-ray.y,0.,1.),4.);
-    let water=mix(vec3f(0.094,0.38,0.405)*(0.5+0.45*visibility),horizon(ray),0.14+0.63*fresnel)+vec3f((tiny.b-0.5)*0.12);
-    colour=mix(colour,water*(0.32+0.68*day),wet);
+    var wake=0.;
+    let dx=dpdx(p.xz);
+    let dz=dpdy(p.xz);
+    if dist<270. {
+        let gravel=textureSampleGrad(shingle,repeat_noise,p.xz/5.4,dx/5.4,dz/5.4);
+        let grassBlade=textureSampleGrad(turf,repeat_noise,p.xz/6.5,dx/6.5,dz/6.5);
+        let margin=smoothstep(0.01,0.18,data.b+0.13*(tiny.r-0.4));
+        let pebbles=mix(grassBlade,gravel,margin);
+        let bank=mix(albedo,vec3f(0.375,0.35,0.324),margin);
+        let stones=normalize(n+vec3f(pebbles.r-0.5,0.,pebbles.g-0.5)*(0.56+1.43*margin));
+        let lightBank=fill+sunColour()*max(0.,dot(stones,dir))*sun;
+        let local=bank*lightBank*(0.29+pebbles.b*1.39)*(0.39+0.61*pebbles.a);
+        colour=mix(colour,local,(1.-smoothstep(85.,265.,dist))*max(0.56*(1.-snow),margin));
+        let cell=floor(p.xz/BOULDER_SPACING);
+        let luck=hash3(cell+220.2);
+        let shape=hash3(cell-302.9);
+        let centre=(cell+0.13+0.74*luck.xz)*BOULDER_SPACING;
+        let group=textureSampleLevel(noise,repeat_noise,centre/225.,1.).r;
+        let soil=textureSampleLevel(earth,linear_clamp,uv(centre),0.);
+        let incline=textureSampleLevel(slope,linear_clamp,uv(centre),0.);
+        let chance=boulderChance(soil,length(incline.rg*2.-1.),group);
+        let size=(0.59+shape.z*shape.z*2.65)*(1.-smoothstep(150.,270.,dist));
+        let offset=p.xz-centre+vec2f(dir.x*size*0.43,0.);
+        let r=length(p.xz-centre)/max(size,0.01);
+        let edge=abs(fract(p.xz/BOULDER_SPACING)-0.5);
+        wake=(1.-smoothstep(0.36,0.50,max(edge.x,edge.y)))*step(luck.y,chance)*(1.-smoothstep(0.74,1.49,r))*smoothstep(0.,0.4,size);
+        colour*=1.-step(luck.y,chance)*0.57*(1.-smoothstep(0.,1.48*size+0.01,length(offset)));
+    }
+    let wet=smoothstep(0.255,0.40,data.b+0.18*(grit.r-0.5)+0.08*(tiny.g-0.5));
+    if wet>0. {
+        colour=mix(colour,waterColour(p,ray,dist,data.b,sun,wake),wet);
+    }
+    colour=develop(colour);
     if f.mode.x==1. {colour=vec3f(0.29,0.34,0.39)+vec3f(0.71,0.61,0.48)*diffuse;}
     if f.mode.x==2. {
         colour=(vec3f(0.55)+0.37*cos(vec3f(0.,2.,4.)+s.level*1.7))*(0.6+0.4*diffuse);

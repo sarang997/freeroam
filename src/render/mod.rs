@@ -1,4 +1,6 @@
 //! Same Metal scene pass for desktop, regression images and flight benchmark.
+mod hull;
+mod shadows;
 mod textures;
 mod timer;
 use crate::{
@@ -10,7 +12,7 @@ use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use wgpu::{self as w, util::DeviceExt};
 
-pub const TREE_SIDE: u32 = 192;
+pub const TREE_SIDE: u32 = 440;
 pub const COLOR: w::TextureFormat = w::TextureFormat::Rgba8Unorm;
 const DEPTH: w::TextureFormat = w::TextureFormat::Depth32Float;
 pub fn instance() -> w::Instance {
@@ -126,6 +128,11 @@ struct Frame {
     mode: [f32; 4],
 }
 pub struct Renderer {
+    shadows: shadows::Shadows,
+    stones: w::RenderPipeline,
+    rock_indices: w::Buffer,
+    rock_vertices: w::Buffer,
+    rock_count: u32,
     trees: w::RenderPipeline,
     sky: w::RenderPipeline,
     land: w::RenderPipeline,
@@ -146,9 +153,15 @@ impl Renderer {
                 concat!(
                     include_str!("atmosphere.wgsl"),
                     "\n",
+                    include_str!("water.wgsl"),
+                    "\n",
                     include_str!("terrain.wgsl"),
                     "\n",
-                    include_str!("forest.wgsl")
+                    include_str!("forest.wgsl"),
+                    "\n",
+                    include_str!("shadows.wgsl"),
+                    "\n",
+                    include_str!("scree.wgsl")
                 )
                 .into(),
             ),
@@ -177,45 +190,61 @@ impl Renderer {
             usage: w::BufferUsages::INDEX,
         });
         let (layout, group) = textures::bind(g, &t, &globals);
+        let shadows = shadows::Shadows::new(d, &layout, &shader);
         let pipeline_layout = d.create_pipeline_layout(&w::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[&layout],
+            bind_group_layouts: &[&layout, &shadows.layout],
             push_constant_ranges: &[],
         });
+        let (vertices, triangles) = hull::mesh();
+        let rock_vertices = d.create_buffer_init(&w::util::BufferInitDescriptor {
+            label: Some("boulder hull"),
+            contents: bytemuck::cast_slice(&vertices),
+            usage: w::BufferUsages::VERTEX,
+        });
+        let rock_indices = d.create_buffer_init(&w::util::BufferInitDescriptor {
+            label: Some("boulder triangles"),
+            contents: bytemuck::cast_slice(&triangles),
+            usage: w::BufferUsages::INDEX,
+        });
         enum Layer {
+            Scree,
             Terrain,
             Sky,
             Wire,
             Pines,
         }
         let make = |layer: Layer| {
+            let (label, vertex, fragment) = match layer {
+                Layer::Pines => ("trees", "pine_vertex", "pine_pixel"),
+                Layer::Sky => ("atmosphere", "sky_vertex", "sky_pixel"),
+                Layer::Scree => ("scree", "stone_vertex", "stone_pixel"),
+                Layer::Terrain | Layer::Wire => ("terrain", "terrain_vertex", "terrain_pixel"),
+            };
             let sky = matches!(layer, Layer::Sky);
             let wire = matches!(layer, Layer::Wire);
             let trees = matches!(layer, Layer::Pines);
-            let attributes = w::vertex_attr_array![0=>Float32x4];
+            let scree = matches!(layer, Layer::Scree);
+            let attributes = if scree {
+                w::vertex_attr_array![0=>Float32x3]
+            } else {
+                w::vertex_attr_array![0=>Float32x4]
+            };
             let buffers = [w::VertexBufferLayout {
-                array_stride: 16,
-                step_mode: w::VertexStepMode::Instance,
+                array_stride: if scree { 12 } else { 16 },
+                step_mode: if scree {
+                    w::VertexStepMode::Vertex
+                } else {
+                    w::VertexStepMode::Instance
+                },
                 attributes: &attributes,
             }];
             d.create_render_pipeline(&w::RenderPipelineDescriptor {
-                label: Some(if trees {
-                    "trees"
-                } else if sky {
-                    "atmosphere"
-                } else {
-                    "terrain"
-                }),
+                label: Some(label),
                 layout: Some(&pipeline_layout),
                 vertex: w::VertexState {
                     module: &shader,
-                    entry_point: Some(if trees {
-                        "pine_vertex"
-                    } else if sky {
-                        "sky_vertex"
-                    } else {
-                        "terrain_vertex"
-                    }),
+                    entry_point: Some(vertex),
                     buffers: if trees || sky { &[] } else { &buffers },
                     compilation_options: Default::default(),
                 },
@@ -248,13 +277,7 @@ impl Renderer {
                 cache: None,
                 fragment: Some(w::FragmentState {
                     module: &shader,
-                    entry_point: Some(if trees {
-                        "pine_pixel"
-                    } else if sky {
-                        "sky_pixel"
-                    } else {
-                        "terrain_pixel"
-                    }),
+                    entry_point: Some(fragment),
                     targets: &[Some(COLOR.into())],
                     compilation_options: Default::default(),
                 }),
@@ -262,9 +285,14 @@ impl Renderer {
         };
         Self {
             trees: make(Layer::Pines),
+            stones: make(Layer::Scree),
+            rock_indices,
+            rock_vertices,
+            rock_count: triangles.len() as u32,
             sky: make(Layer::Sky),
             land: make(Layer::Terrain),
             wire: make(Layer::Wire),
+            shadows,
             patches,
             globals,
             indices,
@@ -305,7 +333,7 @@ impl Renderer {
                 s.view as u8 as f32,
                 TREE_SIDE as f32,
                 s.mist,
-                s.trees as u8 as f32,
+                (s.trees && c.pos.y < 2110.) as u8 as f32,
             ],
         };
         self.selection.select(t, c, aspect, s.quality);
@@ -318,7 +346,17 @@ impl Renderer {
                 bytemuck::cast_slice(&self.selection.patches),
             );
         }
-        let stamps = self.timer.as_mut().and_then(|q| q.begin(g));
+        let mut stamps = self.timer.as_mut().and_then(|q| q.begin(g));
+        let wooded = s.view == View::Landscape && s.trees && c.pos.y < 2110.;
+        if wooded && y > 0. {
+            // Measure from the first pass start through the last pass end.
+            let begin = stamps.as_mut().map(|s| w::RenderPassTimestampWrites {
+                query_set: s.query_set,
+                beginning_of_pass_write_index: s.beginning_of_pass_write_index.take(),
+                end_of_pass_write_index: None,
+            });
+            self.shadows.draw(encoder, &self.group, begin);
+        }
         {
             let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
                 label: Some("world"),
@@ -342,6 +380,7 @@ impl Renderer {
                 occlusion_query_set: None,
             });
             pass.set_bind_group(0, &self.group, &[]);
+            pass.set_bind_group(1, &self.shadows.group, &[]);
             pass.set_pipeline(if s.view == View::Wire {
                 &self.wire
             } else {
@@ -354,7 +393,13 @@ impl Renderer {
                 0,
                 0..self.selection.patches.len() as u32,
             );
-            if s.view == View::Landscape && s.trees && c.pos.y < 1380. {
+            if s.view == View::Landscape && c.pos.y < t.range.1 + 405. {
+                pass.set_pipeline(&self.stones);
+                pass.set_vertex_buffer(0, self.rock_vertices.slice(..));
+                pass.set_index_buffer(self.rock_indices.slice(..), w::IndexFormat::Uint16);
+                pass.draw_indexed(0..self.rock_count, 0, 0..112 * 112);
+            }
+            if wooded {
                 pass.set_pipeline(&self.trees);
                 pass.draw(0..4, 0..TREE_SIDE * TREE_SIDE);
             }

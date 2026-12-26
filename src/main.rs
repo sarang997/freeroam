@@ -18,6 +18,8 @@ fn main() -> Result<()> {
     let mut time = None;
     let mut mode = View::Landscape;
     let mut weather = Weather::Valley;
+    let mut full_hd = false;
+    let mut river = false;
     let mut overview = false;
     let mut size = (1600, 900);
     while let Some(flag) = args.next() {
@@ -39,6 +41,8 @@ fn main() -> Result<()> {
                     _ => bail!("unknown weather"),
                 }
             }
+            "--full-hd" => full_hd = true,
+            "--river" => river = true,
             "--overview" => overview = true,
             "--view" => {
                 mode = match next()?.as_str() {
@@ -55,7 +59,7 @@ fn main() -> Result<()> {
                 size = (x.parse::<u32>()?, y.parse::<u32>()?);
             }
             "--help" | "-h" => {
-                println!("switchback-native [--place NAME] [--hour 0..24] [--weather clear|valley|mist|winter] [--overview] [--view land|relief|lod|wire]\nOffscreen: --capture FILE.png or --bench FRAMES [--size 1600x900]");
+                println!("switchback-native [--place NAME] [--hour 0..24] [--weather clear|valley|mist|winter] [--overview] [--river] [--full-hd] [--view land|relief|lod|wire]\nOffscreen: --capture FILE.png or --bench FRAMES [--size 1600x900]");
                 return Ok(());
             }
             _ => bail!("unknown option {flag}"),
@@ -69,6 +73,9 @@ fn main() -> Result<()> {
         capture.is_none() || bench.is_none(),
         "use --capture or --bench"
     );
+    if full_hd {
+        size = (1920, 1080);
+    }
     let world = World::load(include_bytes!("../assets/himachal.world"))?;
     eprintln!(
         "Decoded v{} in {:.0?} / {} locations / {} roads / {} rivers / {} lakes",
@@ -96,6 +103,9 @@ fn main() -> Result<()> {
         ensure!((0.0..=24.).contains(&h), "invalid hour");
         scene.hour = h;
     }
+    if river {
+        scene.river(&terrain);
+    }
     if overview {
         scene.aerial(&terrain);
     }
@@ -120,5 +130,5 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    viewer::run(world, terrain, scene, atlas)
+    viewer::run(world, terrain, scene, atlas, full_hd)
 }

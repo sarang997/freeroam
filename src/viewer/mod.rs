@@ -17,12 +17,19 @@ use winit::{
     window::{Window, WindowId},
 };
 
-pub fn run(world: World, terrain: Terrain, scene: Scene, atlas: Atlas) -> Result<()> {
+pub fn run(
+    world: World,
+    terrain: Terrain,
+    scene: Scene,
+    atlas: Atlas,
+    full_hd: bool,
+) -> Result<()> {
     let event_loop = EventLoop::new()?;
     let mut app = Viewer {
         world,
         terrain,
         scene,
+        full_hd,
         uploads: Some(atlas),
         desktop: None,
         error: None,
@@ -40,6 +47,7 @@ struct Viewer {
     world: World,
     terrain: Terrain,
     scene: Scene,
+    full_hd: bool,
     uploads: Option<Atlas>,
     desktop: Option<Desktop>,
     error: Option<anyhow::Error>,
@@ -55,7 +63,13 @@ impl ApplicationHandler for Viewer {
         let Some(uploads) = self.uploads.take() else {
             return;
         };
-        match Desktop::new(event_loop, &self.world, &self.terrain, uploads) {
+        match Desktop::new(
+            event_loop,
+            &self.world,
+            &self.terrain,
+            uploads,
+            self.full_hd,
+        ) {
             Ok(d) => self.desktop = Some(d),
             Err(e) => {
                 self.error = Some(e);
@@ -67,7 +81,18 @@ impl ApplicationHandler for Viewer {
         let Some(d) = &mut self.desktop else {
             return;
         };
-        let _ = d.input.on_window_event(&d.window, &event);
+        // Isolate the opt-in benchmark from incidental camera input.
+        // Closing the window or pressing Escape still cancels the run.
+        if d.profile {
+            if matches!(&event, WindowEvent::KeyboardInput{event,..}
+                if event.logical_key==winit::keyboard::NamedKey::Escape)
+            {
+                el.exit();
+                return;
+            }
+        } else {
+            let _ = d.input.on_window_event(&d.window, &event);
+        }
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Focused(f) => {
@@ -124,7 +149,8 @@ impl ApplicationHandler for Viewer {
             let now = Instant::now();
             if now >= self.next {
                 d.window.request_redraw();
-                let interval = Duration::from_secs_f64(1. / if self.focused { 60. } else { 8. });
+                let interval =
+                    Duration::from_secs_f64(1. / if self.focused || d.profile { 60. } else { 8. });
                 self.next += interval;
                 if self.next < now {
                     self.next = now + interval;
@@ -152,15 +178,36 @@ struct Desktop {
     profile: bool,
     report: Option<crate::lab::FlightReport>,
 }
-fn resolution(c: &w::SurfaceConfiguration, budget: f32) -> (u32, u32) {
-    let k = (budget / (c.width as f32 * c.height as f32)).sqrt().min(1.);
-    (
-        (c.width as f32 * k).round().max(1.) as u32,
-        (c.height as f32 * k).round().max(1.) as u32,
-    )
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Resolution {
+    Hd,
+    Standard,
+    FullHd,
+    Native,
+}
+impl Resolution {
+    fn size(self, width: u32, height: u32) -> (u32, u32) {
+        let budget: f32 = match self {
+            Self::FullHd => return (1920, 1080),
+            Self::Native => return (width, height),
+            Self::Standard => 1440000.,
+            Self::Hd => 921600.,
+        };
+        let k = (budget / (width as f32 * height as f32)).sqrt().min(1.);
+        (
+            (width as f32 * k).round().max(1.) as u32,
+            (height as f32 * k).round().max(1.) as u32,
+        )
+    }
 }
 impl Desktop {
-    fn new(el: &ActiveEventLoop, world: &World, t: &Terrain, atlas: Atlas) -> Result<Self> {
+    fn new(
+        el: &ActiveEventLoop,
+        world: &World,
+        t: &Terrain,
+        atlas: Atlas,
+        full_hd: bool,
+    ) -> Result<Self> {
         let window = Arc::new(
             el.create_window(
                 Window::default_attributes()
@@ -200,9 +247,16 @@ impl Desktop {
             None,
         );
         let mut ui = egui_wgpu::Renderer::new(&g.device, config.format, None, 1, false);
-        let panel = Panel::new(&ctx, world, t, &atlas);
+        let mut panel = Panel::new(&ctx, world, t, &atlas);
+        let profile = smoke.is_none() && std::env::var_os("SWITCHBACK_PROFILE_FLIGHT").is_some();
+        if profile {
+            window.set_title("Switchback   /   Full valley benchmark   ·   Esc to cancel");
+        }
+        if full_hd {
+            panel.resolution = Resolution::FullHd;
+        }
         let renderer = Renderer::new(&g, atlas);
-        let (w, h) = resolution(&config, panel.budget);
+        let (w, h) = panel.resolution.size(config.width, config.height);
         let target = Target::new(&g.device, w, h);
         let texture =
             ui.register_native_texture(&g.device, &target.for_display(), w::FilterMode::Linear);
@@ -219,7 +273,7 @@ impl Desktop {
             texture,
             panel,
             last: Instant::now(),
-            profile: smoke.is_none() && std::env::var_os("SWITCHBACK_PROFILE_FLIGHT").is_some(),
+            profile,
             report: None,
             smoke,
             frames: 0,
@@ -245,7 +299,10 @@ impl Desktop {
         self.last = now;
         let g = &self.g;
         let surface = self.surface.get_current_texture()?;
-        let (w, h) = resolution(&self.config, self.panel.budget);
+        let (w, h) = self
+            .panel
+            .resolution
+            .size(self.config.width, self.config.height);
         if (w, h) != (self.target.w, self.target.h) {
             self.target = Target::new(&g.device, w, h);
             self.ui.update_egui_texture_from_wgpu_texture(
@@ -268,8 +325,10 @@ impl Desktop {
                 (70, F4),
                 (85, F3),
                 (100, F3),
+                (130, P),
+                (158, P),
+                (165, Num9),
                 (101, F),
-                (173, F),
             ] {
                 if self.frames == frame || self.frames == frame + 1 {
                     raw.events.push(egui::Event::Key {
@@ -330,7 +389,7 @@ impl Desktop {
         }
         self.renderer.submit(g, enc);
         if let Some(path) = &self.smoke {
-            if [10, 36, 67, 81, 97, 151].contains(&self.frames) {
+            if [10, 36, 67, 81, 97, 151, 175].contains(&self.frames) {
                 if let Err(e) = crate::lab::save(
                     g,
                     &surface.texture,
@@ -345,5 +404,18 @@ impl Desktop {
             self.ui.free_texture(id);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Resolution;
+    #[test]
+    fn full_hd_stays_exact_on_resize() {
+        for (w, h) in [(2880, 1800), (800, 600), (2560, 1080)] {
+            assert_eq!(Resolution::FullHd.size(w, h), (1920, 1080));
+            assert_eq!(Resolution::Native.size(w, h), (w, h));
+        }
+        assert_eq!(Resolution::Standard.size(1920, 1080), (1600, 900));
     }
 }

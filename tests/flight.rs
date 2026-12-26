@@ -70,3 +70,15 @@ fn overhead_covers_the_full_survey_without_double_counting() {
     let e = t.extent();
     assert_eq!(area, e.x as f64 * e.y as f64);
 }
+
+#[test]
+fn river_view_stays_clear_of_the_displaced_grid() {
+    let (w, t) = survey();
+    let mut scene = Scene::new(w, t);
+    scene.river(t);
+    let c = scene.camera;
+    let clearance = c.pos.y - t.height(c.pos.xz());
+    assert!((3.0..20.0).contains(&clearance));
+    assert_eq!(c.speed, 25.);
+    assert!(c.matrix(16. / 9.).is_finite());
+}

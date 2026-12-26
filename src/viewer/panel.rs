@@ -1,4 +1,4 @@
-use super::{Scene, Terrain, World};
+use super::{Resolution, Scene, Terrain, World};
 use egui::{self as e, pos2, vec2, Align2, Color32 as C, Key as K, RichText as R};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use switchback_native::scene::{Camera, View};
@@ -29,7 +29,7 @@ pub struct Info<'a> {
     pub culled: usize,
 }
 pub struct Panel {
-    pub budget: f32,
+    pub(super) resolution: Resolution,
     pub encode_ms: f32,
     inspector: bool,
     atlas: bool,
@@ -81,7 +81,7 @@ impl Panel {
         });
         let chart = ctx.load_texture("Relief map", chart(w, t, a), Default::default());
         Self {
-            budget: 1440000.,
+            resolution: Resolution::Standard,
             encode_ms: 0.,
             inspector: false,
             atlas: false,
@@ -119,9 +119,13 @@ impl Panel {
             }
         }
         let rect = ctx.screen_rect();
-        ctx.layer_painter(e::LayerId::background()).image(
+        let painter = ctx.layer_painter(e::LayerId::background());
+        let size = vec2(info.size.0 as f32, info.size.1 as f32);
+        let scale = (rect.width() / size.x).min(rect.height() / size.y);
+        painter.rect_filled(rect, 0., C::BLACK);
+        painter.image(
             info.texture,
-            rect,
+            e::Rect::from_center_size(rect.center(), size * scale),
             e::Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
             C::WHITE,
         );
@@ -143,7 +147,7 @@ impl Panel {
             .show(ctx, |ui| {
                 glass().show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(tag("SWITCHBACK   /   01"));
+                        ui.label(tag("SWITCHBACK   /   02"));
                         ui.separator();
                         ui.label(
                             R::new(if at.distance(nearest.at) > 5000. {
@@ -252,6 +256,13 @@ impl Panel {
         let over_ui = ctx.is_pointer_over_area();
         ctx.input(|i| {
             let key = |k| i.key_pressed(k);
+            if key(K::P) {
+                self.resolution = if self.resolution == Resolution::FullHd {
+                    Resolution::Standard
+                } else {
+                    Resolution::FullHd
+                };
+            }
             if key(K::H) {
                 self.hidden = !self.hidden;
             }
@@ -293,6 +304,11 @@ impl Panel {
                     *s = b.clone();
                     self.flight = None;
                 }
+            }
+            if key(K::Num9) {
+                s.river(t);
+                self.flight = None;
+                self.atlas = false;
             }
             if key(K::Home) || key(K::O) {
                 s.aerial(t);
@@ -519,18 +535,18 @@ impl Panel {
                         ui.add(e::Slider::new(&mut s.quality, 1.0..=1.6).text("Detail"));
                         ui.add(e::Slider::new(&mut s.camera.fov, 30.0..=92.).text("Lens °"));
                         ui.horizontal(|ui| {
-                            for (name, pixels) in [
-                                ("720p", 921600.),
-                                ("900p", 1440000.),
-                                ("1080p", 2073600.),
-                                ("Native", 1e9),
+                            for (name, preset) in [
+                                ("720p", Resolution::Hd),
+                                ("900p", Resolution::Standard),
+                                ("Full HD", Resolution::FullHd),
+                                ("Native", Resolution::Native),
                             ] {
-                                if button(ui, name, self.budget == pixels) {
-                                    self.budget = pixels;
+                                if button(ui, name, self.resolution == preset) {
+                                    self.resolution = preset;
                                 }
                             }
                         });
-                        ui.label(small("Pixel budgets preserve window aspect."));
+                        ui.label(small("P   ·   Full HD locks 1920 × 1080 at 16:9."));
                         ui.horizontal(|ui| {
                             if button(ui, "Save view   B", false) {
                                 self.bookmark = Some(s.clone());
@@ -542,6 +558,10 @@ impl Panel {
                                 }
                             }
                         });
+                        if button(ui, "Beas river    9", false) {
+                            self.flight = None;
+                            s.river(t);
+                        }
                         if button(ui, "Whole map    O", false) {
                             self.flight = None;
                             s.aerial(t);

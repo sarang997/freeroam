@@ -18,6 +18,8 @@ pub struct Atlas {
     pub field: Vec<[f16; 4]>,
     // RGBA8: normal xz, east and west horizon elevation
     pub light: Vec<[u8; 4]>,
+    /// Downstream direction at each river sample, neutral for lakes.
+    pub flow: Vec<[u8; 2]>,
 }
 const STEP: f32 = FINE as f32;
 
@@ -45,7 +47,8 @@ impl Terrain {
                 }
             }
         }
-        carve_rivers(world, &mut heights, &mut water, w, h);
+        let mut flow = vec![[128u8; 2]; w * h];
+        carve_rivers(world, &mut heights, &mut water, &mut flow, w, h);
         let mut field = vec![[f16::ZERO; 4]; w * h];
         field.par_chunks_mut(w).enumerate().for_each(|(j, row)| {
             for (i, pixel) in row.iter_mut().enumerate() {
@@ -115,6 +118,7 @@ impl Terrain {
                 dims: [w, h],
                 field,
                 light,
+                flow,
             },
         )
     }
@@ -133,8 +137,20 @@ impl Terrain {
 
 /// Bake channels into the survey grid. A visual approximation at 16 m,
 /// not a collision surface. Leave tiny seasonal streams out of this scale.
-fn carve_rivers(world: &World, heights: &mut [f32], water: &mut [f32], w: usize, h: usize) {
+fn carve_rivers(
+    world: &World,
+    heights: &mut [f32],
+    water: &mut [f32],
+    flow: &mut [[u8; 2]],
+    w: usize,
+    h: usize,
+) {
     for r in &world.rivers {
+        let sign = if r.level[0] >= r.level[r.level.len() - 1] {
+            1.
+        } else {
+            -1.
+        };
         for k in 1..r.x.len() {
             let radius = r.half[k];
             if radius < 1.5 {
@@ -143,6 +159,14 @@ fn carve_rivers(world: &World, heights: &mut [f32], water: &mut [f32], w: usize,
             let at = |i: usize| (Vec2::new(r.x[i], r.z[i]) - world.origin) / STEP;
             let (a, b) = (at(k - 1), at(k));
             let ab = b - a;
+            let direction = ab.normalize_or_zero() * sign;
+            let rate = ((r.level[k] - r.level[k - 1]).abs() / (ab.length() * STEP).max(1.) * 5.
+                + 0.65)
+                .min(1.);
+            let velocity = (direction * rate * 127. + Vec2::splat(128.))
+                .round()
+                .to_array()
+                .map(|v| v as u8);
             let inv = 1. / ab.length_squared().max(1e-5);
             let span = Vec2::splat(radius / STEP + 1.35);
             let lo = (a.min(b) - span).max(Vec2::ZERO).as_uvec2();
@@ -159,9 +183,46 @@ fn carve_rivers(world: &World, heights: &mut [f32], water: &mut [f32], w: usize,
                         let rate = (mask - water[i]) / (1. - water[i]);
                         heights[i] += (level - heights[i]) * rate;
                         water[i] = mask;
+                        flow[i] = velocity;
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::River;
+
+    #[test]
+    fn currents_flow_downhill_in_either_survey_order_and_leave_lakes_still() {
+        let mut world = World::load(include_bytes!("../assets/himachal.world")).unwrap();
+        world.origin = Vec2::ZERO;
+        for reversed in [false, true] {
+            let (x, level) = if reversed {
+                (vec![64., 0.], vec![4., 12.])
+            } else {
+                (vec![0., 64.], vec![12., 4.])
+            };
+            world.rivers = vec![River {
+                name: "Test stream".into(),
+                x,
+                z: vec![16., 16.],
+                level,
+                half: vec![8., 8.],
+                bed: vec![2., 2.],
+            }];
+            let mut heights = [18.; 15];
+            let mut water = [0.; 15];
+            let mut flow = [[128; 2]; 15];
+            water[8] = 1.;
+            carve_rivers(&world, &mut heights, &mut water, &mut flow, 5, 3);
+            assert_eq!(flow[7], [255, 128]);
+            assert_eq!(heights[7], 8.);
+            assert_eq!(flow[8], [128, 128]);
+            assert_eq!(heights[8], 18.);
         }
     }
 }

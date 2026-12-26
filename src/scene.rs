@@ -120,6 +120,15 @@ impl Scene {
         self.camera.pitch = pitch;
         self.camera.constrain(t);
     }
+    /// Low-altitude reference shot along the Beas upstream of Manali.
+    pub fn river(&mut self, t: &Terrain) {
+        self.camera.pos = Vec3::new(-250., 403., -19642.);
+        self.camera.pitch = -0.13;
+        self.camera.yaw = -0.53;
+        self.camera.speed = 25.;
+        self.camera.fov = 63.;
+        self.camera.constrain(t);
+    }
     pub fn aerial(&mut self, t: &Terrain) {
         let p = t.origin + t.extent() * 0.5;
         self.camera.pos = Vec3::new(p.x, 42500., p.y);
