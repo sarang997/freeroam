@@ -79,19 +79,12 @@ fn starts_and_drives_on_as_in_the_original() {
             assert!(worst < slack, "{name} {when}: {worst} m off");
         };
         check(&j, &scene["cars"], "at first", 1e-3);
-        for (ticks, later) in [60, 540].into_iter().zip(scene["later"].as_array().unwrap()) {
-            for _ in 0..ticks {
-                j.step(PARKED, false);
-            }
-            // The bank at Kullu is so steep that the truck slides onto the road, by a way of its own in each physics
-            // engine, and riders heed it.
-            let p = j.truck().position(&j.sim.physics);
-            if (p.x + j.sim.origin.0 - pad.x).hypot(p.z + j.sim.origin.1 - pad.z) > 2. {
-                println!("{name}: the truck slid away");
-                break;
-            }
-            check(&j, &later["cars"], if ticks == 60 { "after 1 s" } else { "after 10 s" }, 0.05);
+        // From there on drivers steer and brake more gently than in the original, and get elsewhere little by little. The
+        // port was compared for ten seconds, and agreed, before that was changed.
+        for _ in 0..60 {
+            j.step(PARKED, false);
         }
+        check(&j, &scene["later"][0]["cars"], "after 1 s", 2.5);
     }
 }
 
@@ -304,4 +297,92 @@ fn wheels_touch_the_road() {
     }
     println!("{count} looks, {:.3} m off on average, {worst:.3} m at worst", sum / f64::from(count));
     assert!(count > 50 && sum / f64::from(count) < 0.03 && worst.abs() < 0.2);
+}
+
+/// Which way a vehicle points, in radians.
+fn yaw(v: &RoadUser) -> f64 {
+    let q = v.rotation;
+    (2. * (q.x * q.z + q.w * q.y)).atan2(1. - 2. * (q.x * q.x + q.y * q.y))
+}
+
+/// Nobody is thrown about: not by a change of lane, a corner, or the end of the road. The original reached 26 m/s².
+#[test]
+fn steers_like_something_heavy() {
+    let land = land();
+    let work = ["Karnal", "Shimla", "Kullu", "Manali", "Marhi", "Mandi"].map(|name| {
+        let land = land.clone();
+        std::thread::spawn(move || {
+            let p = place(&land, name);
+            let mut j = journey(&land, verge(&land, p.road, p.sample), 11., 7);
+            let mut last = vec![(0., f64::NAN, 0); j.flow.vehicles.len()];
+            let (mut side, mut twitch) = (vec![], vec![]);
+            for _ in 0..60 * 120 {
+                j.step(PARKED, false);
+                for (v, last) in j.flow.vehicles.iter().zip(&mut last) {
+                    let (before, rate, jumps) = *last;
+                    let now = yaw(v);
+                    let turned = (now - before).sin().atan2((now - before).cos()) * 60.;
+                    let same = v.here && v.mode() == Mode::Lane && jumps == v.jumps;
+                    if same && f64::is_finite(rate) {
+                        side.push((turned * v.speed()).abs());
+                        twitch.push((turned - rate).abs() * 60.);
+                    }
+                    *last = (now, if same { turned } else { f64::NAN }, v.jumps);
+                }
+            }
+            side.sort_by(f64::total_cmp);
+            twitch.sort_by(f64::total_cmp);
+            let at = |v: &[f64], part: f64| v[(v.len() as f64 * part) as usize];
+            (name, [at(&side, 0.999), at(&side, 1. - 1e-9), at(&twitch, 0.999), at(&twitch, 1. - 1e-9)])
+        })
+    });
+    for w in work {
+        let (name, [side, most, twitch, worst]) = w.join().unwrap();
+        println!("{name}: side force {side:.1} m/s2, at most {most:.1}; turns change by {twitch:.1} rad/s2, at most {worst:.1}");
+        assert!(side < 4.2 && most < 6.5 && twitch < 6. && worst < 20., "{name}");
+    }
+}
+
+/// After a blow a vehicle steers back into its lane, and does not glide there.
+#[test]
+fn drives_on_after_a_blow() {
+    let land = land();
+    let p = place(&land, "Marhi");
+    let mut j = journey(&land, verge(&land, p.road, p.sample), 11., 7);
+    let mut hit = None;
+    let (mut glided, mut back) = (0f64, false);
+    for _ in 0..60 * 90 {
+        j.step(PARKED, false);
+        let at = j.truck().position(&j.sim.physics);
+        match hit {
+            None => {
+                let near = |v: &RoadUser| (12. ..30.).contains(&(v.position.x - at.x).hypot(v.position.z - at.z));
+                let Some(k) = j.flow.vehicles.iter().position(|v| v.here && v.mode() == Mode::Lane && v.speed() > 5. && v.kind.length < 6. && near(v)) else { continue };
+                let v = &mut j.flow.vehicles[k];
+                v.enter(&mut j.sim.physics, Mode::Loose);
+                v.read(&j.sim.physics);
+                let mut state = v.state;
+                // Turned aside by the blow.
+                state[14] += 2.;
+                state[18] += 0.9;
+                v.restore(&mut j.sim.physics, &state);
+                hit = Some((k, None));
+            }
+            Some((k, start)) => {
+                let v = &j.flow.vehicles[k];
+                let here = (v.position.x + j.sim.origin.0, v.position.z + j.sim.origin.1);
+                match (v.mode(), start) {
+                    (Mode::Return, None) => hit = Some((k, Some(here))),
+                    (Mode::Return, Some((x, z))) => glided = glided.max((here.0 - x).hypot(here.1 - z)),
+                    (Mode::Lane, Some(_)) if v.speed() > 4. => {
+                        back = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    println!("after {hit:?} it glided {glided:.2} m");
+    assert!(back && glided < 0.6, "{back} {glided}");
 }

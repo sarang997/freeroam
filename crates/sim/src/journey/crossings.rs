@@ -35,6 +35,8 @@ pub struct Curve {
     pub long: f64,
     at: [f64; STEPS + 1],
     points: [Vec3; STEPS + 1],
+    /// Radians for each metre where it is tightest.
+    pub tight: f64,
 }
 
 impl Curve {
@@ -60,7 +62,13 @@ impl Curve {
                 at[k] = at[k - 1] + (points[k].x - points[k - 1].x).hypot(points[k].z - points[k - 1].z);
             }
         }
-        Self { long: at[STEPS], at, points }
+        // Over three points, so that a short piece between two of them does not count for much.
+        let heading = |k: usize| (points[k + 1].x - points[k].x).atan2(points[k + 1].z - points[k].z);
+        let tight = (2..STEPS - 1).fold(0.0_f64, |most, k| {
+            let turned = heading(k + 1) - heading(k - 2);
+            most.max(turned.sin().atan2(turned.cos()).abs() / ((at[k + 2] + at[k + 1] - at[k - 1] - at[k - 2]) / 2.0).max(0.1))
+        });
+        Self { long: at[STEPS], at, points, tight }
     }
 
     /// The place `s` metres along it.
@@ -72,7 +80,15 @@ impl Curve {
         let run = self.at[k] - self.at[k - 1];
         let f = (s - self.at[k - 1]) / if run == 0.0 { 1.0 } else { run };
         let (p, q) = (self.points[k - 1], self.points[k]);
-        Vec3::new(p.x + (q.x - p.x) * f, p.y + (q.y - p.y) * f, p.z + (q.z - p.z) * f)
+        // Round from point to point, for wheels feel every corner.
+        let (o, r) = (self.points[k.max(2) - 2], self.points[(k + 1).min(STEPS)]);
+        let (before, after) = (self.at[k] - self.at[k.max(2) - 2], self.at[(k + 1).min(STEPS)] - self.at[k - 1]);
+        let (f2, f3) = (f * f, f * f * f);
+        let round = |o: f64, p: f64, q: f64, r: f64| {
+            let (m, n) = ((q - o) / before.max(1e-9) * run, (r - p) / after.max(1e-9) * run);
+            (2.0 * f3 - 3.0 * f2 + 1.0) * p + (f3 - 2.0 * f2 + f) * m + (3.0 * f2 - 2.0 * f3) * q + (f3 - f2) * n
+        };
+        Vec3::new(round(o.x, p.x, q.x, r.x), p.y + (q.y - p.y) * f, round(o.z, p.z, q.z, r.z))
     }
 }
 

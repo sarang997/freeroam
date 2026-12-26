@@ -58,6 +58,16 @@ const SIGHT: f64 = 130.0;
 const PARKED: f64 = 4.0;
 /// Metres sideways for each metre ahead, at the sharpest.
 const SHARPEST: f64 = 0.42;
+/// Side force of a change of lane, in m/s², and of one in a hurry.
+const GENTLE: f64 = 1.2;
+const BRISK: f64 = 2.3;
+/// The same on the way round a corner.
+const CORNER: f64 = 2.4;
+/// How far wheels turn, as the tangent of their angle.
+const CIRCLE: f64 = 0.62;
+/// How quickly drivers step on the brake, and off it or on the throttle, in m/s³.
+const STAMP: f64 = 16.0;
+const EASY: f64 = 5.0;
 /// Steepest side force, for 1 m/s² of lean, while braking gently for a bend.
 const EASE: f64 = 1.5;
 
@@ -140,6 +150,8 @@ pub struct Turn {
     pub a: TurnEnd,
     pub b: TurnEnd,
     pub entered: bool,
+    /// Speed at which it is comfortable.
+    pub pace: f64,
 }
 
 /// The way on from the end of a stretch.
@@ -178,6 +190,9 @@ pub struct RoadUser {
     pub chosen: Chosen,
     /// Seconds for which nobody has needed a horn.
     pub quiet: f64,
+    /// Radians each second by which it turns away from its lane, and how hard it speeds up or brakes, in m/s².
+    veer: f64,
+    push: f64,
     /// How others see it. The original calls this `self`.
     pub being: Being,
 }
@@ -213,6 +228,8 @@ impl RoadUser {
             turn: None,
             chosen: Chosen::Nothing,
             quiet: 0.0,
+            veer: 0.0,
+            push: 0.0,
             being: Being::new(Some(index as u32)),
         }
     }
@@ -237,6 +254,19 @@ impl RoadUser {
     #[inline]
     pub fn curve(&self) -> Option<&Curve> {
         self.turn.as_ref().and_then(|t| t.curve.as_ref())
+    }
+
+    /// Turns the wheel so that the vehicle comes to point `angle` away from its lane, as fast as its driver, its tyres and
+    /// its turning circle allow. `force` is the most that passengers have to bear, in m/s². `speed` is below zero in reverse.
+    fn bear(&mut self, angle: f64, speed: f64, force: f64) {
+        let pace = speed.abs();
+        let most = (force / pace.max(0.5)).min(pace * CIRCLE / self.kind.wheelbase).min(0.6);
+        let drift = self.get(f::DRIFT);
+        let wanted = clamp((angle - drift) * 4.0, -most, most);
+        // Hands take a moment to turn the wheel, and it has to be straight again by the time that it points the right way.
+        let hands = (most * 3.5).max(0.12) * STEP_SECONDS;
+        self.veer = clamp(self.veer + clamp(wanted - self.veer, -hands, hands), -most, most);
+        self.set(f::DRIFT, drift + self.veer * STEP_SECONDS);
     }
 
     /// Which of its indicators the driver has on, left and right. Both together are hazard lights.
@@ -698,6 +728,7 @@ impl RoadTraffic {
         (v.turn, v.halt, v.chosen) = (None, None, Chosen::Nothing);
         v.passing = false;
         (v.polite, v.quiet, v.flash, v.honks) = (0.0, 0.0, 0.0, 0);
+        (v.veer, v.push) = (0.0, 0.0);
         v.mull = chance(8);
         v.state = [0.0; VEHICLE_STATE_SIZE];
         scene.note(v);
@@ -1012,12 +1043,14 @@ impl Scene {
         if v.curve().is_none() {
             let across = clamp((wanted - v.out) * 0.9, -1.35, 1.35);
             let angle = clamp(across / speed.max(2.2), -SHARPEST, SHARPEST);
-            let drift = v.get(f::DRIFT);
-            v.set(f::DRIFT, drift + clamp(angle - drift, -0.9 * STEP_SECONDS, 0.9 * STEP_SECONDS));
+            // Nobody dawdles on the wrong side. A bend leaves less for anything else.
+            let hurry = shape.median == 0.0 && lanes_differ(shape.lanes) && (v.passing || v.out < 0.0);
+            let bend = speed * speed * f64::from(line.bend[i]).abs();
+            let force = if hurry { BRISK.min((4.6 - bend).max(1.0)) } else { GENTLE.min((4.0 - bend).max(0.7)) } * (0.4 + 0.6 * self.grip);
+            v.bear(angle, speed, force);
             v.out += v.get(f::DRIFT) * speed * STEP_SECONDS;
         } else {
-            let drift = v.get(f::DRIFT) * 0.95;
-            v.set(f::DRIFT, drift);
+            v.bear(0.0, speed, GENTLE);
         }
 
         let Look { mut gap, mut other } = self.look(v, v.out, SIGHT);
@@ -1052,8 +1085,12 @@ impl Scene {
             }
         }
         a = clamp(a, -HARDEST * (0.35 + 0.65 * self.grip), pull);
+        // Feet take a moment as well, unless it is a matter of touching.
+        v.push += clamp(a - v.push, -if gap < 3.0 { 4.0 * STAMP } else { STAMP } * STEP_SECONDS, EASY * STEP_SECONDS * if v.push < 0.0 { 2.5 } else { 1.0 });
+        let a = if speed > 0.0 || v.push > 0.0 { v.push } else { 0.0 };
         v.acceleration += (a - v.acceleration) * 0.2;
-        v.set(f::V, if gap < 0.5 && other.is_some() { 0.0 } else { (speed + a * STEP_SECONDS).max(0.0) });
+        // Bumper to bumper it stops at once, but not in no time.
+        v.set(f::V, if gap < 0.5 && other.is_some() { (speed - 0.25).min(2.0 + gap.max(0.0) * 6.0).max(0.0) } else { (speed + a * STEP_SECONDS).max(0.0) });
 
         let wait = v.get(f::WAIT);
         if let (true, Some(o), None) = (gap < 10.0 && speed < 1.0, other, &v.halt) {
@@ -1084,11 +1121,11 @@ impl Scene {
         }
         v.passing = false;
         let free = self.behind(v, lane).0 > 1.5 && self.look(v, lane, 12.0).gap > 3.0;
-        // Sideways when it can, and otherwise a slow roll backwards.
-        if free {
-            v.out += 0.9 * STEP_SECONDS;
-        }
+        // Backwards, with the tail toward its own side when that is free.
+        v.bear(if free { -SHARPEST } else { 0.0 }, -1.1, GENTLE);
+        v.out -= v.get(f::DRIFT) * 1.1 * STEP_SECONDS;
         v.set(f::V, 0.0);
+        v.push = 0.0;
         v.along -= v.way() * 1.1 * STEP_SECONDS;
         true
     }
@@ -1115,7 +1152,7 @@ impl Scene {
                 if turn.to.through {
                     20.0
                 } else {
-                    clamp(8.5 - turn.to.angle.abs() * 2.6, 3.2, 8.0) * if matches!(v.name, VehicleName::Bus | VehicleName::Lorry) { 0.8 } else { 1.0 }
+                    turn.pace
                 }
             }
             _ => self.free(v, line, i),
@@ -1350,7 +1387,7 @@ impl Scene {
                 self.begin(v);
                 begun = true;
             }
-            let slow = clamp(8.5 - turn.to.angle.abs() * 2.6, 3.2, 8.0);
+            let slow = turn.pace;
             // The start of a turn that has begun is where the nose is now.
             let roll = (slow * slow + 2.0 * 1.2 * left.max(0.0)).sqrt();
             if !turn.to.yields || begun {
@@ -1412,7 +1449,7 @@ impl Scene {
             let road = stretches[c.stretch].road;
             let lanes = ROAD_SHAPES[kind_at(road, c.join)].lanes;
             let (a, b) = (TurnEnd { road: v.road, way: v.dir, s: c.leave, out: v.out }, TurnEnd { road, way: c.way, s: c.join, out: lanes[lanes.len() - 1] });
-            v.turn = Some(Turn { to: *c, road, curve: None, gone: 0.0, a, b, entered: false });
+            v.turn = Some(self.paced(v, Turn { to: *c, road, curve: None, gone: 0.0, a, b, entered: false, pace: 0.0 }));
             return;
         }
         // Carriageways that end are joined by a bend around the end of the median.
@@ -1424,7 +1461,7 @@ impl Scene {
             let out = shape.lanes[v.lane.min(shape.lanes.len() - 1)];
             v.chosen = Chosen::Way(to);
             let (a, b) = (TurnEnd { road: v.road, way: v.dir, s, out }, TurnEnd { road: v.road, way: to.way, s, out });
-            v.turn = Some(Turn { to, road: v.road, curve: None, gone: 0.0, a, b, entered: false });
+            v.turn = Some(self.paced(v, Turn { to, road: v.road, curve: None, gone: 0.0, a, b, entered: false, pace: 0.0 }));
             return;
         }
         v.chosen = Chosen::End;
@@ -1434,13 +1471,21 @@ impl Scene {
     fn begin(&self, v: &mut RoadUser) {
         let nose = v.being.half_length + 0.4;
         let (s, out) = (v.along + v.way() * nose, v.out);
-        if let Some(turn) = &mut v.turn {
+        if let Some(mut turn) = v.turn {
             turn.a.s = s;
             turn.a.out = out;
-            turn.curve = Some(self.curve(turn));
+            turn = self.paced(v, turn);
+            turn.curve = Some(self.curve(&turn));
             turn.gone = -nose;
+            v.turn = Some(turn);
         }
-        v.set(f::DRIFT, 0.0);
+    }
+
+    /// Works out how fast somebody would take a turn.
+    fn paced(&self, v: &RoadUser, mut turn: Turn) -> Turn {
+        let heavy = matches!(v.name, VehicleName::Bus | VehicleName::Lorry);
+        turn.pace = clamp((CORNER * self.grip * if heavy { 0.7 } else { 1.0 } / self.curve(&turn).tight.max(0.01)).sqrt(), 2.2, 9.0);
+        turn
     }
 
     fn curve(&self, Turn { a, b, .. }: &Turn) -> Curve {
@@ -1495,12 +1540,15 @@ impl Scene {
 
     /// Moves a vehicle on by a distance.
     fn advance(&self, v: &mut RoadUser, step: f64) {
-        let Some(mut turn) = v.turn else {
-            v.along += v.way() * step;
-            return;
-        };
-        let Some(long) = turn.curve.as_ref().map(|c| c.long) else {
-            v.along += v.way() * step;
+        let Some((mut turn, long)) = v.turn.and_then(|t| t.curve.as_ref().map(|c| c.long).map(|long| (t, long))) else {
+            // Both axles stay on the road where it ends.
+            let half = v.kind.wheelbase / 2.0 + 0.5;
+            let whole = (self.land.roads[v.road].count - 1) as f64 * ROAD_STEP;
+            let on = v.along + v.way() * step;
+            v.along = clamp(on, half.min(v.along), (whole - half).max(v.along.min(whole)));
+            if v.along != on {
+                v.set(f::V, 0.0);
+            }
             return;
         };
         turn.gone += step;
@@ -1609,7 +1657,11 @@ impl Scene {
         v.road = own.road as usize;
         v.along = own.s;
         v.lane = lanes.len() - 1;
-        v.out = lanes[v.lane];
+        // From where it stands and the way it points, so that it steers back into its lane by itself.
+        let edge = (f64::from(line.paved[sample_at(line, own.s)]) - 0.3).max(0.5);
+        v.out = clamp(own.aside * v.way(), -edge, edge);
+        let (hx, hz) = (at.hx * v.way(), at.hz * v.way());
+        let askew = clamp((fx * hz - fz * hx).atan2(fx * hx + fz * hz), -SHARPEST, SHARPEST);
         if self.beings.iter().any(|o| o.road == own.road && !v.is(o) && (o.aside * v.way() - v.out).abs() < 2.0 && (o.s - v.along).abs() < o.half_length + own.half_length + 2.0) {
             return;
         }
@@ -1617,9 +1669,15 @@ impl Scene {
         (v.turn, v.halt, v.chosen) = (None, None, Chosen::Nothing);
         v.passing = false;
         v.set(f::V, 0.0);
-        v.set(f::DRIFT, 0.0);
+        v.set(f::DRIFT, askew);
+        (v.veer, v.push) = (0.0, 0.0);
         v.enter(physics, Mode::Return);
     }
+}
+
+/// Whether a road has a lane for each way.
+fn lanes_differ(lanes: &[f64]) -> bool {
+    lanes[0] != 0.0
 }
 
 /// Metres of free road that a driver needs to swing out round something that stands in his way.
@@ -1627,7 +1685,7 @@ fn swing(v: &RoadUser, other: &Being) -> f64 {
     if other.road != v.road as i32 {
         return 0.0;
     }
-    (v.out - other.aside * v.way() + other.half_width + v.kind.width / 2.0 + ELBOW).max(0.0) / SHARPEST + 4.0
+    (v.out - other.aside * v.way() + other.half_width + v.kind.width / 2.0 + ELBOW).max(0.0) / SHARPEST + 3.0 + v.kind.wheelbase * SHARPEST / CIRCLE
 }
 
 /// Sounds the horn, unless it has just done so.
