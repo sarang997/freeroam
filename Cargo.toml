@@ -1,0 +1,28 @@
+[package]
+name = "switchback-native"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.86"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+egui = "0.31"
+egui-wgpu = { version = "0.31", default-features = false }
+egui-winit = { version = "0.31", default-features = false }
+flate2 = "1"
+glam = "0.30"
+half = { version="2", features=["bytemuck"] }
+png = "0.17"
+pollster = "0.4"
+rayon = "1"
+wgpu = { version = "24", default-features = false, features = ["metal","wgsl"] }
+winit = "0.30"
+
+[profile.dev]
+debug = 0
+opt-level = 1
+
+[profile.release]
+strip = true
