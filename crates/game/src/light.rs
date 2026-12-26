@@ -15,6 +15,29 @@ pub struct Lighting {
     pub warmth: f32,
 }
 
+/// The same for the night.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Nightly {
+    pub stars: f32,
+    pub milky_way: f32,
+    /// Brightness of the moon and its light.
+    pub moon: f32,
+    /// Age of the moon: 0 is new and 0.5 full.
+    pub phase: f32,
+    /// Mist that gathers on valley floors.
+    pub fog: f32,
+}
+
+impl Default for Nightly {
+    fn default() -> Self {
+        Self { stars: 1., milky_way: 1., moon: 1., phase: 0.34, fog: 0.35 }
+    }
+}
+
+pub const STARS: (f32, f32) = (0., 2.5);
+pub const MOON: (f32, f32) = (0., 2.);
+pub const SHARE_OF: (f32, f32) = (0., 1.);
+
 /// How far each slider goes.
 pub const EXPOSURE: (f32, f32) = (-2., 2.);
 pub const AMBIENT: (f32, f32) = (0.3, 2.5);
@@ -32,7 +55,7 @@ impl Default for Lighting {
 const KEY: [f32; 2] = [0.19, 0.036];
 /// It makes up for this share of a difference, so that shade still looks like shade.
 const SHARE: f32 = 0.42;
-const LEAST: f32 = 0.88;
+const LEAST: [f32; 2] = [0.88, 0.6];
 const MOST: [f32; 2] = [1.75, 1.45];
 /// Shares of the way in a second: into the dark as in the original game, and faster into the light.
 const OPENING: f32 = 1.6;
@@ -53,7 +76,7 @@ impl Default for Eye {
 impl Eye {
     pub fn wants(seen: f32, night: f32) -> f32 {
         let between = |v: [f32; 2]| v[0] + (v[1] - v[0]) * night;
-        (between(KEY) / seen.max(1e-4)).powf(SHARE).clamp(LEAST, between(MOST))
+        (between(KEY) / seen.max(1e-4)).powf(SHARE).clamp(between(LEAST), between(MOST))
     }
 
     /// `seen` is how bright the ground looks to an eye that is not used to anything.
@@ -107,7 +130,7 @@ mod tests {
             assert!(pair[0] * Eye::wants(pair[0], 0.) < pair[1] * Eye::wants(pair[1], 0.));
         }
         assert!(Eye::wants(0.02, 1.) < Eye::wants(0.02, 0.));
-        assert!(Eye::wants(0., 0.) <= MOST[0] && Eye::wants(1e9, 0.) >= LEAST);
+        assert!(Eye::wants(0., 0.) <= MOST[0] && Eye::wants(1e9, 0.) >= LEAST[0]);
     }
 
     #[test]

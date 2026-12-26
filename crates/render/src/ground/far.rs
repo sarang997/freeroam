@@ -134,6 +134,41 @@ impl FarMap {
         z.fold((f32::INFINITY, f32::NEG_INFINITY), |r, j| self.heights[j * self.across..][x.clone()].iter().fold(r, |(l, h), v| (l.min(*v), h.max(*v))))
     }
 
+    /// Light from windows for the last channel of such a map. It changes with the place, but not with the sun.
+    pub fn windows(land: &Land, middle: DVec2, step: f64) -> Vec<u8> {
+        const SQUARE: f64 = 1024.;
+        let side = SHADE_SIDE as usize;
+        let corner = middle - side as f64 / 2. * step;
+        let squares = |v: f64| (v / SQUARE).floor() as i32..=((v + side as f64 * step) / SQUARE).floor() as i32;
+        let all: Vec<(i32, i32)> = squares(corner.y).flat_map(|j| squares(corner.x).map(move |i| (i, j))).collect();
+        let homes: Vec<world::Home> = all
+            .into_par_iter()
+            .flat_map_iter(|(i, j)| {
+                let mut out = vec![];
+                world::homes_on(land, f64::from(i) * SQUARE, f64::from(j) * SQUARE, SQUARE, &mut out);
+                out
+            })
+            .collect();
+        let mut sum = vec![0f32; side * side];
+        // A pool of light is some fifteen metres wide. Where samples lie farther apart, each holds its share of it.
+        let soft = 9f64.max(step * 0.6);
+        let strong = (9. / soft).powi(2) as f32;
+        let reach = (soft * 3.2 / step).ceil() as i32;
+        for h in &homes {
+            let on = (DVec2::new(h.x, h.z) - corner) / step - 0.5;
+            let (i, j) = (on.x.round() as i32, on.y.round() as i32);
+            let power = strong * (0.45 + 0.14 * h.floors as f32) * if h.shop { 1.5 } else { 1. };
+            for y in (j - reach).max(0)..=(j + reach).min(side as i32 - 1) {
+                for x in (i - reach).max(0)..=(i + reach).min(side as i32 - 1) {
+                    let far = (DVec2::new(x.into(), y.into()) - on).length() * step / soft;
+                    sum[y as usize * side + x as usize] += power * (-far * far * 0.55).exp() as f32;
+                }
+            }
+        }
+        // The shader squares it, which keeps faint light smooth in so few steps.
+        sum.into_iter().map(|v| ((1. - (-v).exp()).sqrt() * 255.) as u8).collect()
+    }
+
     /// One shade map for `Renderer::write_shade`: shares of light from two places of the sun, and of open sky.
     pub fn shade(&self, middle: DVec2, step: f64, suns: [Vec3; 2]) -> Vec<u8> {
         let side = SHADE_SIDE as usize;
@@ -168,7 +203,7 @@ impl FarMap {
                     .iter()
                     .map(|(d, _)| [40f64, 110., 280., 700., 1700.].map(|r| (self.height(at + *d * r) - foot) / r as f32).into_iter().fold(0f32, f32::max).atan().sin())
                     .sum();
-                [light[0], light[1], ((1. - closed / 8.).clamp(0., 1.) * 255.) as u8, 255]
+                [light[0], light[1], ((1. - closed / 8.).clamp(0., 1.) * 255.) as u8, 0]
             })
             .collect()
     }

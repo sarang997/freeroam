@@ -1,6 +1,6 @@
 //! Atlas's panels over the picture: title, buttons, guide, map, light and air, and the frame inspector.
 use crate::choices::Choices;
-use crate::light::{self, Lighting};
+use crate::light::{self, Lighting, Nightly};
 use crate::stage::{Bookmark, Sky, Stage, TRUCKS};
 use egui::{self as e, pos2, vec2, Align2, Color32 as C, RichText as R};
 use glam::DVec2;
@@ -90,6 +90,23 @@ fn button(ui: &mut e::Ui, name: &str, on: bool) -> bool {
         d.insert_temp(e::Id::new((name, "window")), window);
     });
     r.clicked()
+}
+
+fn slider(ui: &mut e::Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, name: &str) {
+    let there = ui.add(e::Slider::new(value, range).text(name));
+    // Lets a test press the first part of its rail.
+    let rail = e::Rect::from_min_size(there.rect.min, vec2(50., there.rect.height()));
+    let window = ui.clip_rect();
+    ui.data_mut(|d| {
+        d.insert_temp(e::Id::new(name), rail);
+        d.insert_temp(e::Id::new((name, "window")), window);
+    });
+}
+
+/// What people call the moon at an age from 0 to 1.
+fn moon_name(phase: f32) -> &'static str {
+    const NAMES: [&str; 8] = ["New moon", "Waxing crescent", "First quarter", "Waxing gibbous", "Full moon", "Waning gibbous", "Last quarter", "Waning crescent"];
+    NAMES[(phase * 8. + 0.5) as usize % 8]
 }
 
 impl Panel {
@@ -228,6 +245,7 @@ impl Panel {
 
     pub fn show(&mut self, ctx: &e::Context, stage: &mut Stage, info: &Info) {
         stage.lighting = self.choices.lighting;
+        stage.nightly = self.choices.nightly;
         self.elapsed += info.dt;
         self.samples += 1;
         if self.elapsed >= 0.45 {
@@ -486,12 +504,26 @@ impl Panel {
                     (&mut l.saturation, light::SATURATION, "Saturation"),
                     (&mut l.warmth, light::WARMTH, "Warmth"),
                 ] {
-                    let there = ui.add(e::Slider::new(value, least..=most).text(name));
-                    // Lets a test press the first part of its rail.
-                    let rail = e::Rect::from_min_size(there.rect.min, vec2(50., there.rect.height()));
-                    ui.ctx().data_mut(|d| d.insert_temp(e::Id::new(name), rail));
+                    slider(ui, value, least..=most, name);
                 }
                 stage.lighting = *l;
+                ui.separator();
+                ui.label(tag("NIGHT"));
+                let n = &mut self.choices.nightly;
+                for (value, (least, most), name) in [
+                    (&mut n.stars, light::STARS, "Stars"),
+                    (&mut n.milky_way, light::STARS, "Milky Way"),
+                    (&mut n.moon, light::MOON, "Moonlight"),
+                    (&mut n.phase, light::SHARE_OF, "Moon phase"),
+                    (&mut n.fog, light::SHARE_OF, "Night fog"),
+                ] {
+                    slider(ui, value, least..=most, name);
+                }
+                ui.label(small(moon_name(n.phase)));
+                if button(ui, "Reset night", false) {
+                    *n = Nightly::default();
+                }
+                stage.nightly = *n;
                 ui.separator();
                 ui.label(tag("SOUND"));
                 if ui.add(e::Slider::new(&mut self.choices.volume, 0.0..=1.).text("Volume")).changed() {

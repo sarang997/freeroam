@@ -219,7 +219,7 @@ fn sunlight_on_land(s: Surface, far: f32) -> vec3f {
     if s.rough < 0.6 || far < 250. { return lit(s); }
     let hill = hills(s.rel);
     let direct = max(dot(s.normal, f.caster.xyz), 0.) * hill.x * (1. - f.below.w);
-    let sky = skylight(s.normal.y, hill.y) * s.open * mix(1., 0.13, f.below.w);
+    let sky = (skylight(s.normal.y, hill.y) + homelight(hill.z)) * s.open * mix(1., 0.13, f.below.w);
     let diffuse = s.albedo * (sky + f.sunlight.rgb * direct) + sky * 0.024;
     if far > 345. { return diffuse; }
     return mix(lit(s), diffuse, smoothstep(250., 345., far));

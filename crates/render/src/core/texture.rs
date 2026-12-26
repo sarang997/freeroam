@@ -232,6 +232,28 @@ pub fn data_texture(
     (texture, view)
 }
 
+/// A picture of plain numbers with one level, for shaders that ask for that level.
+pub(super) fn data_picture(core: &super::Core, label: &str, format: wgpu::TextureFormat, size: [usize; 2], texels: &[u8]) -> wgpu::TextureView {
+    use wgpu::util::DeviceExt;
+    core.device
+        .create_texture_with_data(
+            &core.queue,
+            &wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: size[0] as u32, height: size[1] as u32, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            texels,
+        )
+        .create_view(&Default::default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

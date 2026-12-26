@@ -4,6 +4,7 @@ use super::{
     clouds::Clouds,
     lights::{LightGrid, CELL, GRID},
     meter::Meter,
+    night::{Night, NightSky, Veils},
     noise,
     pipeline::{Kind, Paint},
     post::{Look, Post},
@@ -89,6 +90,7 @@ pub struct FrameState {
     /// Multiplies light that does not come straight from the sun. 0 counts as 1.
     pub ambient: f32,
     pub headlamps: Option<Headlamps>,
+    pub night: Night,
     pub shade: Shade,
 }
 
@@ -181,6 +183,7 @@ pub struct Renderer {
     shadow_group: w::BindGroup,
     shade: w::Texture,
     sky: w::RenderPipeline,
+    night: NightSky,
     targets: Option<Targets>,
     number: u64,
     drift: glam::Vec2,
@@ -379,11 +382,13 @@ impl Renderer {
                 tex(6, &noise),
             ],
         });
-        let module = core.shader("sky", &[include_str!("sky.wgsl")]);
+        let module = core.shader("sky", &[include_str!("night.wgsl"), include_str!("sky.wgsl")]);
+        let night = NightSky::new(&core);
         let sky = core.pipeline(&Paint {
             vertex: "corner",
             fragment: Some("paint"),
             cull: None,
+            groups: &[&night.layout],
             ..Paint::new("sky", &module, Kind::Sky)
         });
         let out = Self {
@@ -400,6 +405,7 @@ impl Renderer {
             shadow_group,
             shade,
             sky,
+            night,
             targets: None,
             number: 0,
             drift: glam::Vec2::ZERO,
@@ -408,7 +414,7 @@ impl Renderer {
         };
         // Until the mountains have been measured everything lies in the open.
         for layer in 0..2 {
-            out.write_shade(layer, &vec![255; (SHADE_SIDE * SHADE_SIDE * 4) as usize]);
+            out.write_shade(layer, &[255, 255, 255, 0].repeat((SHADE_SIDE * SHADE_SIDE) as usize));
         }
         Ok(out)
     }
@@ -461,7 +467,7 @@ impl Renderer {
         texture.create_view(&Default::default())
     }
 
-    /// Four bytes a sample: sunlight now, sunlight later, open sky, unused. Layer 0 is the near map.
+    /// Four bytes a sample: sunlight now, sunlight later, open sky, light from windows. Layer 0 is the near map.
     pub fn write_shade(&self, layer: u32, data: &[u8]) {
         self.core.queue.write_texture(
             w::TexelCopyTextureInfo {
@@ -551,7 +557,7 @@ impl Renderer {
             self.resize(scaled);
         }
         let aspect = size[0] as f32 / size[1] as f32;
-        let light = Daylight::at(state.hour, &state.air, state.flash);
+        let light = Daylight::at(state.hour, &state.air, state.flash, &state.night);
         let camera = state.camera;
         let matrix = camera.matrix(aspect);
         let lit = light.sun_strength > 0.02 && state.dark < 0.98;
@@ -593,6 +599,7 @@ impl Renderer {
         }
         self.last = Some((light.sun, state.air));
         let (sky, share) = self.clouds.shown();
+        self.night.prepare(&self.core.queue, state.hour, view.light.sun.y, &state.night, &Veils { haze: state.air.haze, time: state.time });
         self.upload(state, &view, &placed, corner, lit_lamps, share);
 
         let mut enc = self
@@ -661,7 +668,7 @@ impl Renderer {
             &mut enc,
             &self.groups,
             self.drift.to_array(),
-            state.air.cloud,
+            [state.air.cloud, ((-0.14 - view.light.sun.y) / 0.16).clamp(0., 1.)],
             stamps,
         );
         let targets = self.targets.as_ref().expect("resized above");
@@ -697,7 +704,9 @@ impl Renderer {
                 layer.draw(&mut pass);
             }
             pass.set_pipeline(&self.sky);
+            pass.set_bind_group(1, &self.night.group, &[]);
             pass.draw(0..3, 0..1);
+            self.night.draw(&mut pass);
             for layer in layers.iter() {
                 layer.blend(&mut pass);
             }
@@ -828,7 +837,7 @@ impl Renderer {
             lamp_to: lamp.toward.normalize_or(Vec3::Z).extend(0.),
             grid: Vec4::new(corner[0], corner[1], CELL, GRID as f32),
             size: Vec4::new(width, height, 1. / width, 1. / height),
-            around: around.extend(0.),
+            around: around.extend(((0.02 - light.sun.y) / 0.12).clamp(0., 1.) * 0.15),
         };
         let mut bytes = [0u8; STRIDE as usize * (1 + CASCADES)];
         for copy in 0..=CASCADES {

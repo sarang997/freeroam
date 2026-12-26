@@ -144,7 +144,7 @@ fn card(i: u32, p: vec2f, sunward: bool) -> Far {
 }
 @vertex fn card_vertex(@location(0) p: vec3f, @builtin(instance_index) i: u32) -> Far {
     var tree = card(i, p.xy, false);
-    if tree.page < 0 { tree.up = hills(drawn(i).rel).xyx; }
+    if tree.page < 0 { tree.up = hills(drawn(i).rel); }
     return tree;
 }
 @vertex fn card_shadow_vertex(@location(0) p: vec3f, @builtin(instance_index) i: u32) -> Far { return card(i, p.xy, true); }
@@ -166,7 +166,7 @@ fn pine(v: Far) -> vec4f {
     let shade = (0.27 + branch.r * 1.04) * (1.31 - 0.67 * v.uv.y);
     var sun = v.up.x;
     if length(v.rel) < 260. { sun *= sun_near(v.rel, f.caster.xyz); }
-    let light = skylight(1., v.up.y) + f.sunlight.rgb * sun * (diffuse + rim * 0.6 + 0.09);
+    let light = skylight(1., v.up.y) + homelight(v.up.z) * 0.6 + f.sunlight.rgb * sun * (diffuse + rim * 0.6 + 0.09);
     return vec4f(finish(base * shade * light, v.rel).rgb, alpha);
 }
 

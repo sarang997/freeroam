@@ -59,7 +59,7 @@ fn cells(p: [f32; 3], n: i32, seed: u32, flat: bool) -> f32 {
     1. - best.sqrt().min(1.)
 }
 
-fn layered(p: [f32; 3], n: i32, seed: u32, octaves: u32) -> f32 {
+pub(super) fn layered(p: [f32; 3], n: i32, seed: u32, octaves: u32) -> f32 {
     let (mut sum, mut gain, mut scale) = (0., 0.5, 1);
     for o in 0..octaves {
         sum += gain * lumps(p.map(|v| v * scale as f32), n * scale, seed + o);

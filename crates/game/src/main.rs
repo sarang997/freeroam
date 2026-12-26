@@ -43,5 +43,8 @@ fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|a| a == "looks") {
         return tour::looks(&text("--folder", "out/looks/now"), &text("--only", ""));
     }
+    if args.first().is_some_and(|a| a == "nights") {
+        return tour::nights(&text("--folder", "out/nights/now"), &text("--only", ""), args.iter().any(|a| a == "--time"));
+    }
     window::run(Options { from, to, hour, watch: args.iter().any(|a| a == "--watch"), winter_ridge: args.iter().any(|a| a == "--winter-ridge"), seconds: number("--seconds", "0")?, volume: number("--volume", "-1").ok().filter(|v| *v >= 0.) })
 }

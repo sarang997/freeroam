@@ -158,23 +158,31 @@ impl Clouds {
         (self.drawing, if self.whole { 1. } else { share })
     }
 
+    /// `cover` says how much of the sky is cloudy, and `night` how far the last glow of the sun has gone.
     pub fn draw(
         &mut self,
         queue: &w::Queue,
         enc: &mut w::CommandEncoder,
         groups: &[w::BindGroup; 3],
         drift: [f32; 2],
-        cover: f32,
+        [cover, night]: [f32; 2],
         stamps: Option<w::RenderPassTimestampWrites>,
     ) {
         if self.piece == 0 || self.whole {
             // Every piece of one map has to show the same moment.
             self.drift = drift;
             let density = 0.0042 + 0.0045 * cover;
+            let ease = |a: f32, b: f32| {
+                let t = ((cover - a) / (b - a)).clamp(0., 1.);
+                t * t * (3. - 2. * t)
+            };
+            // By day clouds are heaped up. On a clear night they have sunk away, and only ice clouds stay high above.
+            let presence = 1. - night * (1. - ease(0.42, 0.72));
+            let wisps = night * (0.32 + 0.9 * cover).min(1.) * (1. - ease(0.6, 0.9));
             queue.write_buffer(
                 &self.setup,
                 0,
-                bytemuck::cast_slice(&[density, 0., drift[0], drift[1], 0.37, 0., 0., 0.]),
+                bytemuck::cast_slice(&[density, 0., drift[0], drift[1], 0.37, presence, wisps, 0.]),
             );
         }
         // After a jump both finished maps are drawn anew, so that nothing of the old sky fades through.

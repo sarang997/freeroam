@@ -26,7 +26,7 @@ struct Frame {
     lamp_to: vec4f,
     grid: vec4f,         // corner of the lamp grid, metres per square, squares a side
     size: vec4f,         // picture, and one over it
-    around: vec4f,       // light from the hills where they hide the sky, -
+    around: vec4f,       // light from the hills where they hide the sky, light from windows
 }
 struct Lamp { at: vec3f, reach: f32, colour: vec3f, edge: f32, toward: vec3f, beam: f32 }
 
@@ -112,13 +112,13 @@ fn sun_near(rel: vec3f, normal: vec3f) -> f32 {
     return 1.;
 }
 /// Shares of sunlight and of open sky that the mountains leave.
-fn hills(rel: vec3f) -> vec2f {
+fn hills(rel: vec3f) -> vec3f {
     let near = (rel.xz - f.shade_at.xy) / f.shade_of.x;
     let far = (rel.xz - f.shade_at.zw) / f.shade_of.y;
     let a = textureSampleLevel(shade_map, smooth_clamp, near + 0.5, 0, 0.);
     let b = textureSampleLevel(shade_map, smooth_clamp, far + 0.5, 1, 0.);
     let s = mix(b, a, smoothstep(0.49, 0.44, max(abs(near.x), abs(near.y))));
-    return vec2f(mix(s.x, s.y, f.shade_of.z), s.z);
+    return vec3f(mix(s.x, s.y, f.shade_of.z), s.z, s.w);
 }
 
 // ---- sky and air ----
@@ -206,7 +206,9 @@ fn aerial(colour: vec3f, rel: vec3f) -> vec3f {
     let ray = normalize(rel);
     let toward = max(0., dot(ray, f.sun.xyz));
     let warmth = max(pow(toward, 12.) * 0.45, smoothstep(2500., 8000., length(rel)));
-    let tint = mix(vec3f(0.46, 0.72, 1.14), vec3f(1.), warmth);
+    // Mist in moonlight is brighter than the dark land behind it.
+    let near_tint = mix(vec3f(0.46, 0.72, 1.14), vec3f(1.05, 1.35, 1.6), saturate((-0.08 - f.sun.y) / 0.16));
+    let tint = mix(near_tint, vec3f(1.), warmth);
     let sky = air_colour(ray) * mix(tint, vec3f(1.), saturate1(f.air.y * 600.));
     return mix(sky * (1. - f.below.w * 0.9), colour, clear);
 }
@@ -226,9 +228,11 @@ struct Surface {
     /// Share of sunlight that shines through from behind, as leaves let it.
     through: f32,
     glow: vec3f,
+    /// How much of the light from windows reaches it.
+    homely: f32,
 }
 fn surface(rel: vec3f, normal: vec3f, albedo: vec3f, rough: f32) -> Surface {
-    return Surface(rel, normal, normal, albedo, rough, 0., 1., 0., vec3f(0.));
+    return Surface(rel, normal, normal, albedo, rough, 0., 1., 0., vec3f(0.), 1.);
 }
 fn specular(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: vec3f) -> vec3f {
     let a = max(rough * rough, 0.0025);
@@ -297,6 +301,8 @@ fn lamplight(s: Surface, v: vec3f, f0: vec3f) -> vec3f {
 fn skylight(up: f32, open: f32) -> vec3f {
     return mix(f.below.rgb, f.above.rgb, up * 0.5 + 0.5) * open + f.around.rgb * (1. - open);
 }
+/// Warm light that falls out of windows onto the ground around.
+fn homelight(near: f32) -> vec3f { return vec3f(1., 0.5, 0.17) * near * near * f.around.w; }
 /// Light that a surface sends to the eye, before the air gets at it.
 fn lit(s: Surface) -> vec3f {
     let v = -normalize(s.rel);
@@ -313,7 +319,7 @@ fn lit(s: Surface) -> vec3f {
     let behind = saturate1(-facing * 0.6 + 0.4) * (0.35 + 0.65 * pow(saturate1(-dot(v, f.caster.xyz)), 3.));
     light += body * vec3f(1.05, 1.1, 0.6) * f.sunlight.rgb * s.through * behind * sun;
     light += specular(s.normal, v, f.caster.xyz, s.rough, f0) * f.sunlight.rgb * PI * sun;
-    light += body * skylight(s.normal.y, hill.y) * enclosed;
+    light += body * (skylight(s.normal.y, hill.y) + homelight(hill.z) * s.homely) * enclosed;
     let nv = saturate1(dot(s.normal, v));
     light += mirrored(reflect(-v, s.normal), s.rough) * sheen(f0, s.rough, nv) * open;
     return light + lamplight(s, v, f0) + s.glow;

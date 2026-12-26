@@ -3,20 +3,20 @@ use crate::camera::ChaseCamera;
 use crate::drive::{wheel_places, Drive, Pilot};
 use crate::fly::{Fly, Wish};
 use crate::input::Input;
-use crate::light::{Eye, Lighting};
+use crate::light::{Eye, Lighting, Nightly};
 use crate::sound::Scene;
 use glam::{DVec2, DVec3, Vec3};
 use sim::Gaze;
 use render::air::{AirLayer, SprayWheel, WheelSpray};
 use render::ground::{FarMap, GroundLayer, Study};
 use render::land::LandLayer;
-use render::traffic::{Car, TrafficLayer, Watch};
+use render::traffic::{Car, DistantLayer, TrafficLayer, Watch};
 use render::truck::{Pose, TruckLayer};
-use render::{sun_at, Air, Camera, FrameState, Gpu, Headlamps, Layer, Renderer, Settings, Shade};
+use render::{caster_at, sun_at, Air, Camera, FrameState, Gpu, Headlamps, Layer, Night, Renderer, Settings, Shade};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use world::{Land, RoadNet, REAL_HEIGHT, ROAD_STEP};
+use world::{Land, PlaceKind, RoadNet, REAL_HEIGHT, ROAD_STEP};
 
 /// Metres between samples of both shade maps, and how far the player may be from their middle.
 const SHADE_STEPS: [f64; 2] = [12., 64.];
@@ -63,53 +63,68 @@ pub struct Bookmark {
     sky: Sky,
 }
 
-type Shaded = (usize, DVec2, f32, Vec<u8>);
-
-/// Keeps the shade of mountains up to date, away from the thread that draws.
+/// Keeps the shade of mountains and the light of villages up to date, away from the thread that draws.
 struct Shader {
     map: Arc<FarMap>,
-    /// Middle and hour of what is on the card, or being made.
-    at: [Option<(DVec2, f32)>; 2],
+    land: Arc<Land>,
+    /// Middle of what is on the card, or being made, and where its light came from.
+    at: [Option<(DVec2, Vec3)>; 2],
+    /// The light of windows around each middle.
+    windows: [Option<(DVec2, Arc<Vec<u8>>)>; 2],
     shown: Shade,
     busy: bool,
     outbox: Sender<Shaded>,
     inbox: Receiver<Shaded>,
 }
 
+/// Map, middle, what goes onto the card, and the light of windows in it.
+type Shaded = (usize, DVec2, Vec<u8>, Arc<Vec<u8>>);
+
 impl Shader {
-    fn new(map: Arc<FarMap>) -> Self {
+    fn new(map: Arc<FarMap>, land: Arc<Land>) -> Self {
         let (outbox, inbox) = channel();
-        Self { map, at: [None; 2], shown: Shade::default(), busy: false, outbox, inbox }
+        Self { map, land, at: [None; 2], windows: [None, None], shown: Shade::default(), busy: false, outbox, inbox }
     }
 
-    fn make(map: &FarMap, layer: usize, middle: DVec2, hour: f32) -> Vec<u8> {
-        let sun = sun_at(hour);
-        map.shade(middle, SHADE_STEPS[layer], [sun, sun])
+    fn make(map: &FarMap, land: &Land, windows: Option<Arc<Vec<u8>>>, layer: usize, middle: DVec2, sun: Vec3) -> Shaded {
+        let step = SHADE_STEPS[layer];
+        let windows = windows.unwrap_or_else(|| Arc::new(FarMap::windows(land, middle, step)));
+        let mut data = map.shade(middle, step, [sun, sun]);
+        data.chunks_exact_mut(4).zip(windows.iter()).for_each(|(texel, light)| texel[3] = *light);
+        (layer, middle, data, windows)
     }
 
-    fn update(&mut self, renderer: &Renderer, eye: DVec3, hour: f32, wait: bool) -> Shade {
-        for (layer, middle, _, data) in self.inbox.try_iter() {
-            renderer.write_shade(layer as u32, &data);
-            self.shown.middle[layer] = middle;
+    fn show(&mut self, renderer: &Renderer, (layer, middle, data, windows): Shaded) {
+        renderer.write_shade(layer as u32, &data);
+        self.shown.middle[layer] = middle;
+        self.windows[layer] = Some((middle, windows));
+    }
+
+    /// `sun` is the direction toward the sun, or by night the moon.
+    fn update(&mut self, renderer: &Renderer, eye: DVec3, sun: Vec3, wait: bool) -> Shade {
+        while let Ok(made) = self.inbox.try_recv() {
+            self.show(renderer, made);
             self.busy = false;
         }
         let eye = DVec2::new(eye.x, eye.z);
         for (layer, slack) in SHADE_SLACK.into_iter().enumerate() {
-            let good = self.at[layer].is_some_and(|(m, h)| (m - eye).abs().max_element() < slack && (h - hour).abs() < 0.04);
+            // The sun moves by so much in two and a half minutes.
+            let good = self.at[layer].is_some_and(|(m, s)| (m - eye).abs().max_element() < slack && s.distance(sun) < 0.0105);
             if good || (self.busy && !wait) {
                 continue;
             }
-            let middle = (eye / 64.).round() * 64.;
-            self.at[layer] = Some((middle, hour));
+            let stays = self.at[layer].filter(|(m, _)| (*m - eye).abs().max_element() < slack);
+            let middle = stays.map_or((eye / 64.).round() * 64., |s| s.0);
+            self.at[layer] = Some((middle, sun));
+            let windows = self.windows[layer].as_ref().filter(|w| w.0 == middle).map(|w| w.1.clone());
             if wait {
-                renderer.write_shade(layer as u32, &Self::make(&self.map, layer, middle, hour));
-                self.shown.middle[layer] = middle;
+                let made = Self::make(&self.map, &self.land, windows, layer, middle, sun);
+                self.show(renderer, made);
             } else {
                 self.busy = true;
-                let (map, outbox) = (self.map.clone(), self.outbox.clone());
+                let (map, land, outbox) = (self.map.clone(), self.land.clone(), self.outbox.clone());
                 std::thread::spawn(move || {
-                    let data = Self::make(&map, layer, middle, hour);
-                    let _ = outbox.send((layer, middle, hour, data));
+                    let _ = outbox.send(Self::make(&map, &land, windows, layer, middle, sun));
                 });
             }
         }
@@ -127,6 +142,7 @@ pub struct Stage {
     pub hour: f32,
     pub sky: Sky,
     pub lighting: Lighting,
+    pub nightly: Nightly,
     pupil: Eye,
     /// Where the last picture was taken from, and when.
     seen_from: (DVec3, f32),
@@ -144,6 +160,7 @@ pub struct Stage {
     things: LandLayer,
     truck: TruckLayer,
     traffic: TrafficLayer,
+    distant: DistantLayer,
     cars: Vec<Car>,
     dust: AirLayer,
     spray: WheelSpray,
@@ -175,14 +192,39 @@ impl Stage {
         if let Some(p) = Pilot::new(&land, from, to, 1.) {
             let (x, z) = p.heading();
             if (drive.turn() * Vec3::Z).dot(Vec3::new(x as f32, 0., z as f32)) < 0. {
-                drive = Drive::new(land, from, -1);
+                drive = Drive::new(land.clone(), from, -1);
             }
         }
-        let shader = Shader::new(ground.map.clone());
-        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, lighting: Lighting::default(), pupil: Eye::default(), seen_from: (DVec3::ZERO, hour), deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, chosen: 0, moved: 0, ground, things, truck, traffic, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25 };
+        let distant = DistantLayer::new(&renderer.core, land.clone());
+        let shader = Shader::new(ground.map.clone(), land.clone());
+        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, lighting: Lighting::default(), nightly: Nightly::default(), pupil: Eye::default(), seen_from: (DVec3::ZERO, hour), deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, chosen: 0, moved: 0, ground, things, truck, traffic, distant, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25 };
         stage.drive.open_road(hour);
         stage.settle();
         Ok(stage)
+    }
+
+    /// The night sky as it shows from a place: towns nearby outshine it, and thin air clears it.
+    fn night(&self, eye: DVec3) -> Night {
+        let height = ((eye.y * REAL_HEIGHT - 300.) / 3900.).clamp(0., 1.);
+        let glow: f64 = self
+            .drive
+            .land
+            .data
+            .places
+            .iter()
+            .map(|p| {
+                let (light, reach) = match p.kind {
+                    PlaceKind::City => (1.4, 5500.),
+                    PlaceKind::Town => (0.62, 1900.),
+                    PlaceKind::Village => (0.1, 800.),
+                    PlaceKind::Sight | PlaceKind::Pass => return 0.,
+                };
+                light / (1. + DVec2::new(p.x - eye.x, p.z - eye.z).length_squared() / (reach * reach))
+            })
+            .sum();
+        // The towns high up are small.
+        let n = self.nightly;
+        Night { stars: n.stars, milky_way: n.milky_way, moon: n.moon, phase: n.phase, glow: (glow * (1. - 0.75 * height)).min(1.) as f32, height: height as f32 }
     }
 
     /// Has everything around the truck ready at once.
@@ -191,7 +233,8 @@ impl Stage {
         self.camera.snap(at, turn, &self.drive);
         self.ground.settle(&self.renderer.core, self.camera.eye);
         self.things.settle(&self.renderer.core, self.camera.eye);
-        self.shader.update(&self.renderer, at, self.hour, true);
+        let sun = caster_at(self.hour, &self.night(at));
+        self.shader.update(&self.renderer, at, sun, true);
     }
 
     /// Patches of ground in the picture and outside of it.
@@ -460,17 +503,22 @@ impl Stage {
         };
         let focus = if self.fly.is_some() { eye } else { at };
         self.mind_traffic(eye, forward, fov, size[0] as f32 / size[1] as f32);
-        let shade = self.shader.update(&self.renderer, focus, self.hour, false);
+        let shade = {
+            let sun = caster_at(self.hour, &self.night(eye));
+            self.shader.update(&self.renderer, focus, sun, false)
+        };
         // Fog lies on the lowest ground around.
         let map = &self.ground.map;
         let floor = (0..121).map(|i| map.height(DVec2::new(eye.x + f64::from(i % 11 - 5) * 220., eye.z + f64::from(i / 11 - 5) * 220.))).fold(f32::MAX, f32::min) + 44.;
         self.deck = if (self.deck - floor).abs() > 150. { floor } else { self.deck + (floor - self.deck) * (dt as f32 * 0.8).min(1.) };
         let sky = self.sky;
+        let dark = ((-0.1 - sun_at(self.hour).y) / 0.2).clamp(0., 1.);
         let air = Air {
             cloud: sky.clouds,
-            haze: sky.haze,
+            haze: sky.haze + self.nightly.fog * dark * 0.7,
             wind: sky.wind,
-            veil: sky.mist * 0.35,
+            // At night cold air gathers on the floor of the valley.
+            veil: sky.mist * 0.35 + self.nightly.fog * dark * 0.55,
             deck: self.deck,
             // Snow below the usual line has fallen lately, and lies on everything.
             fresh: ((3700. - sky.snow) / 500.).clamp(0., 1.),
@@ -495,6 +543,7 @@ impl Stage {
             headlamps: night.then(|| Headlamps { at: at + (turn * Vec3::new(0., 0.45, 2.05)).as_dvec3(), toward: turn * Vec3::new(0., -0.05, 1.).normalize(), power: 1. }),
             exposure: 1.32 * light.exposure.exp2() * if light.adapts { gain } else { 1. },
             ambient: light.ambient,
+            night: self.night(eye),
             shade,
             ..Default::default()
         };
@@ -504,6 +553,8 @@ impl Stage {
         if self.things_shown && self.study == Study::Land {
             if self.traffic_shown {
                 layers.push(&mut self.traffic);
+                self.distant.hour = self.hour;
+                layers.push(&mut self.distant);
             }
             layers.push(&mut self.things);
         }

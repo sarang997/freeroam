@@ -253,6 +253,75 @@ pub fn looks(folder: &str, only: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Night views: name, place, hour, clouds, and real metres above which snow lies. `^` looks from the air,
+/// `~` up at the Milky Way and `*` at the moon.
+const NIGHTS: [(&str, &str, f32, f32, f32); 18] = [
+    ("manali_clear", "^Manali", 22., 0.15, 3900.),
+    ("manali_cloudy", "^Manali", 22., 0.85, 3900.),
+    ("malana_clear", "^Malana", 22., 0.15, 3900.),
+    ("malana_cloudy", "^Malana", 22., 0.85, 3900.),
+    ("chandratal_clear", "^Chandratal", 22., 0.15, 3900.),
+    ("chandratal_cloudy", "^Chandratal", 22., 0.85, 3900.),
+    ("kullu_valley", "^Kullu", 22., 0.38, 3900.),
+    ("manali_winter", "^Manali", 22., 0.15, 1860.),
+    ("chandratal_late", "^Chandratal", 3.5, 0.15, 3900.),
+    ("drive_manali", "Manali", 22., 0.15, 3900.),
+    ("drive_winter", "Manali", 22., 0.15, 1860.),
+    ("drive_spiti", "Kaza", 22., 0.15, 3900.),
+    ("sky_kaza", "~Kaza", 22., 0.15, 3900.),
+    ("sky_late", "~Chandratal", 3.5, 0.15, 3900.),
+    ("sky_manali", "~Manali", 22., 0.38, 3900.),
+    ("moon_kaza", "*Kaza", 22., 0.38, 3900.),
+    ("dusk_kullu", "^Kullu", 19.1, 0.38, 3900.),
+    ("day_kullu", "^Kullu", 10., 0.38, 3900.),
+];
+
+/// Takes each of `NIGHTS` whose name contains one of the words in `only`, or measures it at 900 and 1080 lines instead.
+pub fn nights(folder: &str, only: &str, time: bool) -> anyhow::Result<()> {
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), "Kullu", "Manali", 22.)?;
+    stage.renderer.measure_every(1);
+    let shots = [[1600, 900], [1920, 1080]].map(|size| Capture::new(&handle.device, size));
+    let mut input = Input::default();
+    input.press(winit::keyboard::KeyCode::Space, false);
+    for (name, place, hour, clouds, snow) in NIGHTS.into_iter().filter(|l| only.split(',').any(|o| l.0.contains(o))) {
+        stage.hour = hour;
+        stage.sky = crate::stage::Sky { clouds, snow, ..crate::stage::Sky::VALLEY };
+        let bare = place.trim_start_matches(['^', '~', '*']);
+        let (x, z) = crate::stage::place_of(&stage.drive.land, bare).ok_or_else(|| anyhow::anyhow!("there is no place called {bare}"))?;
+        anyhow::ensure!(stage.set_off(x, z), "no road to {bare}");
+        if place.starts_with(['~', '*']) {
+            let eye = glam::DVec3::new(x, stage.ground_at(x, z) + 90., z);
+            let toward = if place.starts_with('*') { render::Moon::at(hour, &Default::default()).toward } else { glam::Vec3::new(0.6, 0.35, -0.75) };
+            stage.look_at(eye, eye + toward.as_dvec3());
+        } else if bare != place {
+            let k = stage.drive.land.data.places.iter().position(|p| p.name == bare).unwrap_or(0);
+            stage.visit(k);
+        }
+        let mut row = format!("{name:18}");
+        for shot in if time { &shots[..] } else { &shots[..1] } {
+            let (mut totals, mut clouds) = (vec![], vec![]);
+            for frame in 0..if time { 240 } else { 170 } {
+                stage.advance(1. / 60., &mut input);
+                stage.draw(&shot.view, shot.size, 1. / 60.);
+                handle.device.poll(wgpu::Maintain::Wait);
+                if let Some(t) = stage.renderer.times().filter(|_| frame > 90) {
+                    totals.push(t.total);
+                    clouds.push(t.passes[2]);
+                }
+            }
+            row += &format!("  {}p {:.2} ms (clouds {:.2})", shot.size[1], share(&mut totals, 0.5), share(&mut clouds, 0.5));
+        }
+        if time {
+            println!("{row}");
+        } else {
+            shots[0].save(&handle, &Path::new(folder).join(format!("{name}.png")))?;
+        }
+    }
+    Ok(())
+}
+
 /// Presses the buttons of the panels by name, checks what they do, and takes a picture after each.
 pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
     use crate::overlay::Overlay;
@@ -287,11 +356,13 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
         Type(&'static str),
     }
     use Do::{Key, Press, Type};
-    let steps: [(&str, &[Do], u32); 19] = [
+    let steps: [(&str, &[Do], u32); 21] = [
         ("drive", &[], 40),
         ("light", &[Press("Light   L"), Press("Stats   I")], 60),
         ("picture", &[Press("Exposure"), Press("Ambient light"), Press("Contrast"), Press("Saturation"), Press("Warmth"), Press("Automatic eye")], 40),
         ("reset", &[Press("Reset picture")], 90),
+        ("night", &[Press("Night"), Press("Stars"), Press("Milky Way"), Press("Moonlight"), Press("Moon phase"), Press("Night fog")], 90),
+        ("night_reset", &[Press("Reset night")], 90),
         ("mist", &[Press("Mist"), Press("Dawn"), Press("Fly   F")], 120),
         ("winter", &[Press("Winter"), Press("Noon"), Key(K::Digit2)], 260),
         ("lod", &[Press("Valley"), Press("LOD"), Key(K::Digit1)], 260),
@@ -363,6 +434,12 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
             anyhow::ensure!(changed, "a slider did nothing: {now:?}");
         } else {
             anyhow::ensure!(now == usual, "the picture stays changed after {name}");
+        }
+        let (n, usual) = (stage.nightly, crate::light::Nightly::default());
+        if name == "night" {
+            anyhow::ensure!(n.stars != usual.stars && n.milky_way != usual.milky_way && n.moon != usual.moon && n.phase != usual.phase && n.fog != usual.fog, "a night slider did nothing: {n:?}");
+        } else {
+            anyhow::ensure!(n == usual, "the night stays changed after {name}");
         }
         if let "kasol" | "anywhere" = name {
             anyhow::ensure!(stage.fly.is_none() && stage.chosen == 3 && stage.truck_stands(), "the truck did not set off from {name}");

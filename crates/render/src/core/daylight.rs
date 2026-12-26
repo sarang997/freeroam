@@ -1,21 +1,38 @@
 //! The colours and strengths of everything that shines, for one hour and one kind of weather.
+use super::{Moon, Night};
 use glam::{Vec3, Vec4};
 
-const LATITUDE: f32 = 31.4 * std::f32::consts::PI / 180.;
+pub(super) const LATITUDE: f32 = 31.4 * std::f32::consts::PI / 180.;
 /// The sun stands a little north of the equator in early spring.
 const TILT: f32 = 7. * std::f32::consts::PI / 180.;
 /// Clocks in India run ahead of the sun in Himachal.
 const NOON: f32 = 12.4;
-/// Through the night the moon stands high in the south.
-pub const MOON: Vec3 = Vec3::new(0.349_27, 0.778_38, 0.518_92);
+/// The sun is lower than this when the moon takes over.
+const SUNSET: f32 = 0.01;
+
+/// How far the sky has turned since the sun stood in the south.
+pub(super) fn hour_angle(hour: f32) -> f32 {
+    (hour - NOON) / 12. * std::f32::consts::PI
+}
 
 /// Direction toward the sun. East is +X and north is −Z.
 pub fn sun_at(hour: f32) -> Vec3 {
-    let h = (hour - NOON) / 12. * std::f32::consts::PI;
+    let h = hour_angle(hour);
     let east = -TILT.cos() * h.sin();
     let north = LATITUDE.cos() * TILT.sin() - LATITUDE.sin() * TILT.cos() * h.cos();
     let up = LATITUDE.sin() * TILT.sin() + LATITUDE.cos() * TILT.cos() * h.cos();
     Vec3::new(east, up, -north)
+}
+
+/// Direction toward whatever throws shadows. It never lies below the horizon.
+pub fn caster_at(hour: f32, night: &Night) -> Vec3 {
+    let sun = sun_at(hour);
+    if sun.y >= SUNSET {
+        return sun;
+    }
+    let mut moon = Moon::at(hour, night).toward;
+    moon.y = moon.y.max(0.05);
+    moon.normalize()
 }
 
 /// What the sky is doing, from 0 to 1 unless it says otherwise. A copy of the simulation's weather as the renderer needs it.
@@ -77,7 +94,7 @@ const SUN: &Keys = &[
     (0.9, v(1., 0.93, 0.82, 6.2)),
 ];
 const TOP: &Keys = &[
-    (-0.3, v(0.0035, 0.006, 0.016, 0.)),
+    (-0.3, v(0.0003, 0.0012, 0.0043, 0.)),
     (-0.12, v(0.012, 0.022, 0.058, 0.)),
     (0., v(0.07, 0.115, 0.24, 0.)),
     (0.1, v(0.1, 0.19, 0.39, 0.)),
@@ -85,7 +102,7 @@ const TOP: &Keys = &[
     (0.9, v(0.06, 0.19, 0.5, 0.)),
 ];
 const EDGE: &Keys = &[
-    (-0.3, v(0.007, 0.011, 0.022, 0.)),
+    (-0.3, v(0.0011, 0.0042, 0.0115, 0.)),
     (-0.12, v(0.045, 0.045, 0.075, 0.)),
     (-0.03, v(0.27, 0.16, 0.13, 0.)),
     (0.05, v(0.66, 0.39, 0.24, 0.)),
@@ -95,7 +112,7 @@ const EDGE: &Keys = &[
     (0.9, v(0.54, 0.66, 0.74, 0.)),
 ];
 const SHADE: &Keys = &[
-    (-0.3, v(0.26, 0.37, 0.64, 0.6)),
+    (-0.3, v(0.24, 0.37, 0.66, 0.42)),
     (-0.1, v(0.3, 0.37, 0.62, 0.66)),
     (0., v(0.44, 0.46, 0.62, 0.95)),
     (0.12, v(0.4, 0.56, 0.78, 1.75)),
@@ -112,7 +129,7 @@ const SUN_ON_SNOW: &Keys = &[
     (0.9, v(1., 0.93, 0.82, 6.2)),
 ];
 const EDGE_ON_SNOW: &Keys = &[
-    (-0.3, v(0.007, 0.011, 0.022, 0.)),
+    (-0.3, v(0.0011, 0.0042, 0.0115, 0.)),
     (-0.12, v(0.045, 0.045, 0.075, 0.)),
     (-0.03, v(0.27, 0.16, 0.13, 0.)),
     (0.05, v(0.62, 0.4, 0.25, 0.)),
@@ -121,7 +138,7 @@ const EDGE_ON_SNOW: &Keys = &[
     (0.9, v(0.54, 0.66, 0.74, 0.)),
 ];
 const SHADE_ON_SNOW: &Keys = &[
-    (-0.3, v(0.2, 0.3, 0.6, 0.45)),
+    (-0.3, v(0.2, 0.31, 0.6, 0.34)),
     (-0.1, v(0.24, 0.33, 0.6, 0.52)),
     (0., v(0.42, 0.45, 0.62, 0.7)),
     (0.12, v(0.29, 0.51, 1., 1.65)),
@@ -166,7 +183,7 @@ pub struct Daylight {
 
 impl Daylight {
     /// `flash` is how brightly lightning shows at this moment.
-    pub fn at(hour: f32, air: &Air, flash: f32) -> Self {
+    pub fn at(hour: f32, air: &Air, flash: f32, night: &Night) -> Self {
         let sun = sun_at(hour);
         let h = sun.y;
         // Thick air hides the sun as well as any cloud.
@@ -212,10 +229,19 @@ impl Daylight {
                 * (1. - (air.fog * 1.2 + air.dust * 0.7).min(1.))
                 * ((h + 0.1) * 6.).min(1.);
         }
-        if h < 0.01 {
-            out.caster = MOON;
-            out.sun_colour = Vec3::new(0.5, 0.66, 1.);
-            out.sun_strength = 0.8 * ((0.01 - h) / 0.12).clamp(0., 1.) * (1. - grey * 0.9);
+        if h < SUNSET {
+            let moon = Moon::at(hour, night).light;
+            let share = ((SUNSET - h) / 0.12).clamp(0., 1.);
+            out.caster = caster_at(hour, night);
+            out.sun_colour = Vec3::new(0.56, 0.72, 1.);
+            out.sun_strength = 0.34 * moon * share * (1. - grey * 0.9);
+            // What the sun left behind fades, and the land gives back moonlight.
+            let bounce = (out.sun_colour * 0.5 * moon.min(1.)).lerp(out.shade, 0.35) * 0.62;
+            out.bounce = out.bounce.lerp(bounce, share);
+            // The moon lights the air as well, most of all where there is much of it.
+            let air = Vec3::new(0.3, 0.66, 1.) * moon * share * (1. - grey * 0.6);
+            out.top += air * 0.0005;
+            out.edge += air * 0.0105;
         }
         if flash > 0. {
             out.shade = out.shade.lerp(Vec3::new(0.75, 0.82, 1.), flash.min(1.));
@@ -250,9 +276,9 @@ mod tests {
     #[test]
     fn light_changes_smoothly_through_the_day() {
         let air = Air::default();
-        let mut last = Daylight::at(0., &air, 0.);
+        let mut last = Daylight::at(0., &air, 0., &Night::default());
         for i in 1..=2400 {
-            let d = Daylight::at(i as f32 / 100., &air, 0.);
+            let d = Daylight::at(i as f32 / 100., &air, 0., &Night::default());
             assert!((d.exposure - last.exposure).abs() < 0.03);
             assert!((d.edge - last.edge).abs().max_element() < 0.03);
             assert!((d.sun_strength - last.sun_strength).abs() < 0.15);

@@ -1,6 +1,8 @@
 //! Everyone else on the road. Each kind of vehicle and wheel is drawn in one go, however many there are.
+mod distant;
 mod ride;
 
+pub use distant::DistantLayer;
 pub use ride::{Car, Ride, Wheels, WHEELS};
 
 use crate::air::{AirLayer, Dice};

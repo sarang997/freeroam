@@ -1,5 +1,5 @@
 //! What the player chose last time, kept in a small text file.
-use crate::light::{self, Lighting};
+use crate::light::{self, Lighting, Nightly};
 use std::path::Path;
 
 pub const FILE: &str = "out/cache/choices.txt";
@@ -12,11 +12,12 @@ pub struct Choices {
     /// Number of the truck in the garage.
     pub truck: usize,
     pub lighting: Lighting,
+    pub nightly: Nightly,
 }
 
 impl Default for Choices {
     fn default() -> Self {
-        Self { volume: 0.8, muted: false, truck: 0, lighting: Lighting::default() }
+        Self { volume: 0.8, muted: false, truck: 0, lighting: Lighting::default(), nightly: Nightly::default() }
     }
 }
 
@@ -40,6 +41,11 @@ impl Choices {
                 "contrast" => it.lighting.contrast = within(value, 1., light::CONTRAST),
                 "saturation" => it.lighting.saturation = within(value, 1., light::SATURATION),
                 "warmth" => it.lighting.warmth = within(value, 0., light::WARMTH),
+                "stars" => it.nightly.stars = within(value, 1., light::STARS),
+                "milky_way" => it.nightly.milky_way = within(value, 1., light::STARS),
+                "moon" => it.nightly.moon = within(value, 1., light::MOON),
+                "phase" => it.nightly.phase = within(value, 0.34, light::SHARE_OF),
+                "fog" => it.nightly.fog = within(value, 0.35, light::SHARE_OF),
                 _ => {}
             }
         }
@@ -47,8 +53,8 @@ impl Choices {
     }
 
     fn write(&self) -> String {
-        let l = &self.lighting;
-        format!("volume {}\nmuted {}\ntruck {}\nadapts {}\nexposure {}\nambient {}\ncontrast {}\nsaturation {}\nwarmth {}\n", self.volume, self.muted, self.truck, l.adapts, l.exposure, l.ambient, l.contrast, l.saturation, l.warmth)
+        let (l, n) = (&self.lighting, &self.nightly);
+        format!("volume {}\nmuted {}\ntruck {}\nadapts {}\nexposure {}\nambient {}\ncontrast {}\nsaturation {}\nwarmth {}\nstars {}\nmilky_way {}\nmoon {}\nphase {}\nfog {}\n", self.volume, self.muted, self.truck, l.adapts, l.exposure, l.ambient, l.contrast, l.saturation, l.warmth, n.stars, n.milky_way, n.moon, n.phase, n.fog)
     }
 
     pub fn load(file: &Path) -> Self {
@@ -70,8 +76,8 @@ mod tests {
 
     #[test]
     fn choices_come_back_and_odd_ones_do_not() {
-        let mine = Choices { volume: 0.35, muted: true, truck: 2, lighting: Lighting { adapts: false, exposure: -0.5, ambient: 1.4, contrast: 0.9, saturation: 1.2, warmth: 0.3 } };
+        let mine = Choices { volume: 0.35, muted: true, truck: 2, lighting: Lighting { adapts: false, exposure: -0.5, ambient: 1.4, contrast: 0.9, saturation: 1.2, warmth: 0.3 }, nightly: Nightly { stars: 0.5, milky_way: 2., moon: 0.25, phase: 0.75, fog: 0. } };
         assert_eq!(Choices::read(&mine.write()), mine);
-        assert_eq!(Choices::read("volume NaN\ntruck 99\ncontrast inf\nwhat\n"), Choices::default());
+        assert_eq!(Choices::read("volume NaN\ntruck 99\ncontrast inf\nphase NaN\nwhat\n"), Choices::default());
     }
 }
