@@ -1,18 +1,16 @@
-//! Houses and roadworks as a few boxes that the vertex shader stretches to size. One home is 200 triangles.
+//! Houses and roadworks as a few boxes that the vertex shader stretches to size. A block of a home is 50 triangles.
 use crate::core::{Family, Instance, Level, Shape};
 use glam::DVec2;
 use scenery::{Mesh, Vertex};
-use world::{Home, Item, ItemKind, ROAD_STEP};
+use world::{Building, Home, Item, ItemKind, Land, Roof, ROAD_STEP};
 
 /// Parts of the template, which the shader tells apart.
 const WALLS: u32 = 0;
 const SLAB: u32 = 1;
-const PARAPET: u32 = 2;
 const ROOF: u32 = 3;
 const GABLE: u32 = 4;
 const GALLERY: u32 = 5;
 const TANK: u32 = 6;
-const STEPS: u32 = 7;
 const ITEM: u32 = 8;
 
 /// A box from −1 to 1 across and along and from 0 to 1 upward.
@@ -48,37 +46,37 @@ fn gables(m: &mut Mesh) {
 }
 
 pub fn meshes() -> Vec<Mesh> {
+    // Closer by, buildings come from the town layer, so these only have what is seen from afar.
     let mut flat = Mesh::default();
-    for part in [WALLS, SLAB, PARAPET, TANK, STEPS] {
+    for part in [WALLS, SLAB, TANK] {
         cube(&mut flat, part);
     }
     let mut steep = Mesh::default();
-    for part in [WALLS, SLAB, GALLERY, STEPS] {
+    for part in [WALLS, GALLERY] {
         cube(&mut steep, part);
     }
     gables(&mut steep);
     let mut item = Mesh::default();
     cube(&mut item, ITEM);
-    // From afar a home is its walls and its roof.
-    let mut flat_far = Mesh::default();
-    for part in [WALLS, SLAB] {
-        cube(&mut flat_far, part);
-    }
-    let mut steep_far = Mesh::default();
-    cube(&mut steep_far, WALLS);
-    gables(&mut steep_far);
-    vec![flat, steep, item, flat_far, steep_far]
+    vec![flat, steep, item]
 }
+
+/// Number of the family of roadworks. Those before it are buildings.
+pub const ITEMS: u32 = 2;
 
 pub fn families(shapes: &[Shape]) -> Vec<Family> {
     // The scale of an instance is the ball around it, so that large buildings are seen from farther.
-    let family = |levels: &[(usize, f32)]| Family {
-        centre: 0.,
-        radius: 1.2,
-        levels: levels.iter().map(|&(k, until)| Level { shape: shapes[k], until }).collect(),
-        casts: [Some(0); 3],
+    let family = |shape: usize, until: f32| Family { centre: 0., radius: 1.2, levels: vec![Level { shape: shapes[shape], until }], casts: [Some(0); 3] };
+    vec![family(0, 500.), family(1, 500.), family(2, 160.)]
+}
+
+/// The paints of buildings for the shader, which are those of their plans.
+pub fn palette() -> String {
+    let list = |name: &str, all: &[[u8; 3]]| {
+        let rows: Vec<String> = all.iter().map(|c| { let [r, g, b] = c.map(|v| (f32::from(v) / 255.).powf(2.2)); format!("vec3f({r:.4}, {g:.4}, {b:.4})") }).collect();
+        format!("const {name} = array<vec3f, {}>({});\n", all.len(), rows.join(", "))
     };
-    vec![family(&[(0, 70.), (3, 500.)]), family(&[(1, 70.), (4, 500.)]), family(&[(2, 160.)])]
+    list("PAINTS", &world::PAINTS) + &list("SHEETS", &world::SHEETS)
 }
 
 fn heading(hx: f64, hz: f64) -> u32 {
@@ -89,17 +87,25 @@ fn cm(v: f64) -> u32 {
     (v * 100.).round().clamp(0., 65535.) as u32
 }
 
-pub fn homes_of(homes: &[Home], corner: DVec2) -> Vec<Instance> {
-    let mut out = Vec::with_capacity(homes.len());
+/// One box with its roof for each block of a building.
+pub fn homes_of(land: &Land, homes: &[Home], corner: DVec2) -> Vec<Instance> {
+    let mut out = Vec::with_capacity(homes.len() * 2);
     for h in homes {
-        let tall = f64::from(h.floors) * world::STOREY + h.foot;
-        let steep = matches!(h.style as u8, 2 | 3);
-        out.push(Instance {
-            at: [(h.x - corner.x) as f32, h.y as f32, (h.z - corner.y) as f32],
-            family: u32::from(steep),
-            scale: (h.wide.hypot(h.deep) / 2. + 1.).max(tall + 2.) as f32,
-            data: [cm(h.wide) | cm(h.deep) << 16, cm(h.foot) | h.floors.min(255) << 16 | (h.style as u32) << 24 | u32::from(h.shop) << 28, heading(h.hx, h.hz) | (h.seed as u32 & 0xffff) << 16],
-        });
+        let b = Building::new(land, h);
+        for m in &b.masses {
+            let (x, z) = b.world((m.x0 + m.x1) / 2., (m.z0 + m.z1) / 2.);
+            let foot = if m.from == 0 { h.foot } else { 0. };
+            let tall = f64::from(m.floors) * world::STOREY + foot;
+            let turn = (h.hx.atan2(h.hz).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU * 4096.) as u32 & 4095;
+            let bits = (cm(foot)).min(4095) | m.floors.min(15) << 12 | (h.style as u32) << 16 | b.paint_number << 20 | b.sheet_number << 24;
+            let bits = bits | (m.roof as u32) << 28 | u32::from(h.shop && m.from == 0) << 30 | u32::from(m.along) << 31;
+            out.push(Instance {
+                at: [(x - corner.x) as f32, (h.y + f64::from(m.from) * world::STOREY) as f32, (z - corner.y) as f32],
+                family: u32::from(m.roof != Roof::Flat),
+                scale: (m.wide().hypot(m.deep()) / 2. + 1.).max(tall + 2.) as f32,
+                data: [cm(m.wide()) | cm(m.deep()) << 16, bits, turn | ((b.pitch * 16.).round() as u32).min(15) << 12 | (h.seed as u32 & 0xffff) << 16],
+            });
+        }
     }
     out
 }
@@ -115,7 +121,7 @@ pub fn items_of(items: &[Item], corner: DVec2) -> Vec<Instance> {
         let along = ((i.sample as f64 * ROAD_STEP).rem_euclid(36.) * 7.) as u32;
         out.push(Instance {
             at: [(i.x - corner.x) as f32, i.y as f32, (i.z - corner.y) as f32],
-            family: 2,
+            family: ITEMS,
             scale: (i.wide.hypot(i.long) / 2.).max(i.tall) as f32 + 0.2,
             data: [cm(i.wide) | cm(i.tall) << 16, cm(i.long) | climb << 16, heading(i.hx, i.hz) | (i.kind as u32) << 16 | along.min(255) << 20],
         });

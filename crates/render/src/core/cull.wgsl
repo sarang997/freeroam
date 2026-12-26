@@ -10,7 +10,7 @@ struct Family {
     shadow: vec4f,        // level that casts in each map, or −1
 }
 struct Args { indices: u32, count: atomic<u32>, first_index: u32, base: i32, first: u32 }
-struct Setup { planes: array<array<vec4f, 5>, 4>, reach: f32, levels: u32, pad: vec2f, near: vec2f, far: vec2f, last: vec2f, pad2: vec2f }
+struct Setup { planes: array<array<vec4f, 5>, 4>, reach: f32, levels: u32, pad: vec2f, near: vec2f, far: vec2f, last: vec2f, odd: vec2f }
 @group(0) @binding(0) var<uniform> setup: Setup;
 @group(0) @binding(1) var<storage, read> groups: array<Group>;
 @group(0) @binding(2) var<storage, read> field: array<Instance>;
@@ -36,6 +36,7 @@ fn choose(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) k: 
     let radius = fam.radius * it.scale;
     // Smaller ones change sooner, so that every size looks equally fine.
     let away = length(middle) / (it.scale * setup.reach);
+    let yields = f32(it.what & 0xfffu) < setup.odd.x;
     for (var view = 0u; view < 4u; view++) {
         if (g.views & (1u << view)) == 0u { continue; }
         var seen = true;
@@ -46,12 +47,13 @@ fn choose(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) k: 
         if !seen { continue; }
         if view > 0u {
             let level = i32(fam.shadow[view - 1u]);
+            if yields && length(foot) < setup.odd.y { continue; }
             if level >= 0 && away < fam.until[fam.levels - 1u] { put(view, fam.first + u32(level), i, 1.); }
             continue;
         }
         // How much of it is there at all. It comes in where another field gives way, and goes where the land ends.
         let far = length(foot);
-        let come = smoothstep(setup.near.x, setup.near.y, far);
+        let come = select(1., smoothstep(setup.near.x, setup.near.y, far), yields);
         var there = corners[it.what >> 12u].w * (1. - smoothstep(setup.far.x, setup.far.y, far));
         if setup.last.y > 0. {
             // Every tree has a distance of its own at which it is gone, so that woods thin out and never end at a line.

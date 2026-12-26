@@ -347,7 +347,7 @@ mod tests {
 
     fn land() -> Arc<Land> {
         static LAND: std::sync::OnceLock<Arc<Land>> = std::sync::OnceLock::new();
-        LAND.get_or_init(|| Arc::new(Land::load(include_bytes!("../../../assets/himachal.world")).unwrap())).clone()
+        LAND.get_or_init(|| Arc::new(Land::load(include_bytes!("../../../assets/himachal.world")).unwrap().enliven())).clone()
     }
 
     #[test]

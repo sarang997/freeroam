@@ -2,10 +2,11 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use super::climate::REAL_HEIGHT;
-use super::homes::Home;
+use super::homes::{gap_near, Home};
 use super::land::{with_pieces, Cover, Land};
 use super::pack::{Built, RoadKind};
 use super::roads::{line_of, sample_of};
+use super::pack::ROAD_STEP;
 use super::sites::{beside_road, sites_of, Site, SiteKind};
 use super::things::in_the_way;
 use crate::noise::hash2;
@@ -112,6 +113,23 @@ fn pole_at(land: &Land, road: usize, i: usize) -> Option<Post> {
         return None;
     }
     let steel = real > 520.0;
+    // In a row of houses poles stand in a gap between two plots, clear of doors and balconies.
+    let (x, z) = if land.organic && town > -1.0 {
+        let along = gap_near(i) / ROAD_STEP;
+        let k = along as usize;
+        if k < 1 || k + 2 > r.count || !r.open(k as i64 - 1, k as i64 + 1) {
+            return None;
+        }
+        let shift = (along - k as f64) * ROAD_STEP;
+        let foot = beside_road(r, k, way * (f64::from(r.level[k]) + lay + if r.kind[k].divided() { 1.6 } else { -0.5 }));
+        let (x, z) = (foot.x + f64::from(r.hx[k]) * shift, foot.z + f64::from(r.hz[k]) * shift);
+        if in_the_way(land, x, z, road, k, 2.0) {
+            return None;
+        }
+        (x, z)
+    } else {
+        (x, z)
+    };
     Some(Post {
         kind: PostKind::Pole,
         x,

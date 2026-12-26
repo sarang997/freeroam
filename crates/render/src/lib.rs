@@ -6,6 +6,7 @@ pub mod air;
 pub mod core;
 pub mod ground;
 pub mod land;
+pub mod town;
 pub mod traffic;
 pub mod truck;
 pub use crate::core::*;

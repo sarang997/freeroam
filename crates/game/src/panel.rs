@@ -485,6 +485,7 @@ impl Panel {
                 ui.add(e::Slider::new(&mut sky.mist, 0.0..=1.).text("Valley fog"));
                 ui.add(e::Slider::new(&mut sky.clouds, 0.0..=1.).text("Clouds"));
                 ui.add(e::Slider::new(&mut sky.wind, 0.0..=1.).text("Wind"));
+                ui.add(e::Slider::new(&mut sky.wet, 0.0..=1.).text("Wet ground"));
                 ui.add(e::Slider::new(&mut sky.snow, 1200.0..=6600.).text("Snow m"));
                 ui.separator();
                 ui.label(tag("PICTURE"));

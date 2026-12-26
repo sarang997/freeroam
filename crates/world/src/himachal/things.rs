@@ -1,4 +1,5 @@
 //! Whatever stands on a tile of the world.
+use super::building::Building;
 use super::homes::{homes_on, plot_at, row_home, Home, STOREY};
 use super::land::{with_pieces, Land, OpenTunnel, Survey};
 use super::pack::{Built, RoadKind, ROAD_STEP};
@@ -230,6 +231,29 @@ fn walls_of(h: &Home, id: String) -> BoxProp {
     }
 }
 
+/// The same for a building with a plan of its own: one box for each block that stands on the ground, and one for its terrace.
+fn blocks_of(b: &Building, id: &str, out: &mut Vec<BoxProp>) {
+    let h = &b.home;
+    let mut put = |x: [f64; 2], z: [f64; 2], y: [f64; 2]| {
+        let (px, pz) = b.world((x[0] + x[1]) / 2.0, (z[0] + z[1]) / 2.0);
+        out.push(BoxProp {
+            id: format!("{id}.{}", out.len()),
+            surface: Surface::Rock,
+            pitch: 0.0,
+            half: Vec3::new((x[1] - x[0]) / 2.0, (y[1] - y[0]) / 2.0, (z[1] - z[0]) / 2.0),
+            facing: Some(Xz::new(h.hx, h.hz)),
+            position: Vec3::new(px, h.y + (y[0] + y[1]) / 2.0, pz),
+        });
+    };
+    for m in b.masses.iter().filter(|m| m.from == 0) {
+        put([m.x0, m.x1], [m.z0, m.z1], [-h.foot, m.top() + 0.6]);
+    }
+    if let Some(t) = b.terrace {
+        let front = h.deep / 2.0;
+        put([t.x0, t.x1], [front, front + t.deep], [-t.tall - 0.4, -0.06]);
+    }
+}
+
 /// Metres that a building may reach from its middle.
 const REACH: f64 = 16.0;
 
@@ -249,7 +273,13 @@ pub fn things_on(land: &Land, tx: i32, tz: i32, ground: &Survey, open: &[OpenTun
     for (n, item) in items.iter().filter(|i| i.kind != ItemKind::Lining || !open.is_empty()).enumerate() {
         add_boxes(item, &format!("{name},{n}"), &mut boxes);
     }
-    boxes.extend(homes.iter().enumerate().map(|(n, h)| walls_of(h, format!("{name},h{n}"))));
+    for (n, h) in homes.iter().enumerate() {
+        if land.organic {
+            blocks_of(&Building::new(land, h), &format!("{name},h{n}"), &mut boxes);
+        } else {
+            boxes.push(walls_of(h, format!("{name},h{n}")));
+        }
+    }
     // Customers may stand across the edge from their shop.
     let street = street_on(land, x0, z0, TILE, &around);
     street_solids(&street, &name, &mut boxes);

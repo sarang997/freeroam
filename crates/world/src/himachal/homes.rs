@@ -104,7 +104,7 @@ fn bustle(land: &Land, x: f64, z: f64) -> f64 {
 pub fn row_home(land: &Land, road: usize, plot: i32, side: i32) -> Option<Home> {
     let r = &land.roads[road];
     let seed = road as i32 * 40000 + plot * 2 + i32::from(side == 1);
-    let i = js_round(((f64::from(plot) + 0.5) * PLOT) / ROAD_STEP) as i64;
+    let i = sample_at(plot);
     if !r.open(i - 3, i + 3) {
         return None;
     }
@@ -130,7 +130,8 @@ pub fn row_home(land: &Land, road: usize, plot: i32, side: i32) -> Option<Home> 
         return None;
     }
     let real = r.y[i] * REAL_HEIGHT;
-    let wide = 6.6 + hash2(seed, 2, 703) * 2.7;
+    // Houses stand at samples of the road, some of them only two samples from the next one.
+    let wide = (6.6 + hash2(seed, 2, 703) * 2.7).min(if land.organic { 2.0 * ROAD_STEP } else { f64::INFINITY });
     let deep = 6.4 + hash2(seed, 3, 703) * 3.6;
     // Wide roads have a service lane beside them.
     let lane = match kind {
@@ -182,16 +183,65 @@ fn crowded(land: &Land, x: f64, z: f64, road: usize, sample: usize, room: f64) -
     })
 }
 
+/// The sample of a road that the building on a plot stands at.
+#[inline]
+fn sample_at(plot: i32) -> i64 {
+    js_round(((f64::from(plot) + 0.5) * PLOT) / ROAD_STEP) as i64
+}
+
+/// Distance along a road to the middle of the widest gap between plots near a sample.
+pub(super) fn gap_near(sample: usize) -> f64 {
+    let here = plot_at(sample);
+    let gaps = (here - 1..=here + 1).map(|p| (sample_at(p), sample_at(p + 1)));
+    let away = |&(a, b): &(i64, i64)| (a + b - 2 * sample as i64).abs();
+    let (a, b) = gaps.min_by_key(|g| (g.0 - g.1, away(g))).unwrap_or_default();
+    (a + b) as f64 / 2.0 * ROAD_STEP
+}
+
 /// The plot that a road sample belongs to.
 #[inline]
 pub fn plot_at(sample: usize) -> i32 {
     ((sample as f64 * ROAD_STEP) / PLOT).floor() as i32
 }
 
+/// Moves a yard toward the middle of its cluster of three by three, which leaves lanes between clusters, and bends the
+/// rows like the hill that they follow.
+fn gathered(i: i32, j: i32, x: f64, z: f64) -> (f64, f64) {
+    let middle = |k: i32| (f64::from(k.div_euclid(3)) * 3.0 + 1.5) * YARD;
+    let (a, b) = (i.div_euclid(3), j.div_euclid(3));
+    let tight = 0.8 + hash2(a, b, 723) * 0.12;
+    let (cx, cz) = (middle(i), middle(j));
+    // A whole cluster turns and shifts as one, so that its houses never meet.
+    let (sn, cs) = ((hash2(a, b, 724) - 0.5) * 0.5).sin_cos();
+    let (u, v) = ((x - cx) * tight, (z - cz) * tight);
+    let (mx, mz) = cluster(i, j);
+    (mx + u * cs - v * sn, mz + u * sn + v * cs)
+}
+
+/// The seed of the building in a yard, from which `yard_of` finds the yard again.
+fn yard_seed(i: i32, j: i32) -> i32 {
+    1_000_000_000 + ((i + 8192) % 16384) * 16384 + ((j + 8192) % 16384)
+}
+
+pub(super) fn yard_of(seed: i32) -> (i32, i32) {
+    let code = seed - 1_000_000_000;
+    (code / 16384 - 8192, code % 16384 - 8192)
+}
+
+/// The middle of the cluster that a yard belongs to.
+pub(super) fn cluster(i: i32, j: i32) -> (f64, f64) {
+    let middle = |k: i32| (f64::from(k.div_euclid(3)) * 3.0 + 1.5) * YARD;
+    let (cx, cz) = (middle(i), middle(j));
+    let bend = |salt: i32| (value_noise(cx * 0.013, cz * 0.013, salt) - 0.5) * 7.0;
+    (cx + bend(725), cz + bend(726))
+}
+
 /// One building away from the roads, or None. `i` and `j` count yards from the corner of the world.
 fn yard_home(land: &Land, i: i32, j: i32) -> Option<Home> {
-    let x = (f64::from(i) + 0.5 + (hash2(i, j, 711) - 0.5) * 0.22) * YARD;
-    let z = (f64::from(j) + 0.5 + (hash2(i, j, 712) - 0.5) * 0.22) * YARD;
+    let (mut x, mut z) = ((f64::from(i) + 0.5 + (hash2(i, j, 711) - 0.5) * 0.22) * YARD, (f64::from(j) + 0.5 + (hash2(i, j, 712) - 0.5) * 0.22) * YARD);
+    if land.organic {
+        (x, z) = gathered(i, j, x, z);
+    }
     let town = land.settled(x, z);
     let cover = land.cover_at(x, z);
     let luck = hash2(i, j, 713);
@@ -202,6 +252,15 @@ fn yard_home(land: &Land, i: i32, j: i32) -> Option<Home> {
     } else {
         0.0
     };
+    // Some clusters keep a yard in their middle, and whole gaps are left for a field or a few trees.
+    if land.organic && built > 0.0 {
+        let (a, b) = (i.div_euclid(3), j.div_euclid(3));
+        if (i.rem_euclid(3), j.rem_euclid(3)) == (1, 1) && hash2(a, b, 721) < 0.62 - town.max(0.0) * 0.5 || hash2(a, b, 722) < 0.12 - town.max(0.0) * 0.14 {
+            return None;
+        }
+    }
+    let hamlet = land.hamlet(x, z);
+    let built = if hamlet > 0.0 { 0.96 } else { built };
     // Farmhouses stand among their fields.
     let farm = if built > 0.0 {
         0.0
@@ -219,7 +278,7 @@ fn yard_home(land: &Land, i: i32, j: i32) -> Option<Home> {
     let gx = (land.smooth_at(x + flat, z) - land.smooth_at(x - flat, z)) / (2.0 * flat);
     let gz = (land.smooth_at(x, z + flat) - land.smooth_at(x, z - flat)) / (2.0 * flat);
     let slope = (gx * gx + gz * gz).sqrt();
-    if slope > 0.75 || land.lake_at(x, z) > -1e6 || land.river_gap(x, z, 14.0) < 7.5 {
+    if slope > if hamlet > 0.0 { 1.0 } else { 0.75 } || land.lake_at(x, z) > -1e6 || land.river_gap(x, z, 14.0) < 7.5 {
         return None;
     }
     let y0 = land.smooth_at(x, z);
@@ -231,6 +290,8 @@ fn yard_home(land: &Land, i: i32, j: i32) -> Option<Home> {
         return None;
     }
     let (wide, deep) = if tower { (15.0 + hash2(i, j, 715) * 5.0, 13.0 + hash2(i, j, 716) * 4.0) } else { (6.0 + hash2(i, j, 715) * 3.4, 6.0 + hash2(i, j, 716) * 3.4) };
+    // Neighbours in a cluster nearly touch.
+    let (wide, deep) = if land.organic && !tower && built > 0.0 { (5.8 + hash2(i, j, 715) * 2.6, 5.6 + hash2(i, j, 716) * 2.6) } else { (wide, deep) };
     if land.road_gap(x, z, 40.0) < if built > 0.0 { ROW } else { 3.0 } + deep / 2.0 || sites_of(land).taken(x, z, deep / 2.0 + 1.0) {
         return None;
     }
@@ -246,15 +307,27 @@ fn yard_home(land: &Land, i: i32, j: i32) -> Option<Home> {
     let (low, high) = footing(land, x, z, hx, hz, wide, deep);
     let y = y0 + ((high - y0) * 0.45).min(1.1) + 0.2;
     let tall = hash2(i, j, 719);
-    let seed = 1_000_000_000 + ((i + 8192) % 16384) * 16384 + ((j + 8192) % 16384);
-    let style = if tower { HomeStyle::Tower } else { style_at(x, z, real, seed) };
+    let seed = yard_seed(i, j);
+    let style = if tower { HomeStyle::Tower } else if hamlet <= 0.0 { style_at(x, z, real, seed) } else if hash2(seed, 1, 701) < 0.8 { HomeStyle::Timber } else { HomeStyle::Tin };
     let floors = match style {
         HomeStyle::Tower => 8 + (tall * 7.0) as u32,
         HomeStyle::Mud => 1 + u32::from(tall > 0.4),
         HomeStyle::Timber => 2 + u32::from(tall > 0.7),
         _ => 1 + (tall * if built > 0.6 { 3.3 } else { 2.0 }) as u32,
     };
-    Some(Home { x, y, z, hx, hz, wide, deep, floors, foot: (y - low + 0.5).max(0.6), style, shop: false, seed })
+    let foot = (y - low + 0.5).max(0.6);
+    // Nobody builds a wall of two storeys to put a house on. Where the hill falls away the house reaches down it, so
+    // that its lower storeys count among its floors.
+    let floors = if land.organic && !tower {
+        if foot > 6.8 {
+            return None;
+        }
+        let sunk = ((foot - 0.9) / STOREY).max(0.0) as u32;
+        floors.saturating_sub(sunk).max(if style == HomeStyle::Timber && sunk < 2 { 2 } else { 1 })
+    } else {
+        floors
+    };
+    Some(Home { x, y, z, hx, hz, wide, deep, floors, foot, style, shop: false, seed })
 }
 
 /// Every building whose middle lies in a square of the world. Squares are whole tiles, 64 m a side. They are added to `out`.
@@ -273,9 +346,34 @@ pub fn homes_on(land: &Land, x0: f64, z0: f64, side: f64, out: &mut Vec<Home>) {
             out.extend([1, -1].into_iter().filter_map(|way| row_home(land, at.0, at.1, way)).filter(inside));
         }
     });
-    let slack = 0.2;
+    // Clusters lean out of their squares by a yard at most.
+    let slack = if land.organic { 1.2 } else { 0.2 };
     let yards = |from: f64| (from / YARD - slack).floor() as i32..=((from + side) / YARD + slack).floor() as i32;
     for j in yards(z0) {
         out.extend(yards(x0).filter_map(|i| yard_home(land, i, j)).filter(inside));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yards_are_found_again_near_their_clusters() {
+        let land = Land::load(include_bytes!("../../../../assets/himachal.world")).unwrap().enliven();
+        let mut homes = Vec::new();
+        // Around Manali.
+        homes_on(&land, -512., -19520., 512., &mut homes);
+        let yards: Vec<_> = homes.iter().filter(|h| h.seed >= 1_000_000_000).collect();
+        assert!(yards.len() > 50, "{}", yards.len());
+        for h in &yards {
+            let (i, j) = yard_of(h.seed);
+            assert_eq!(yard_seed(i, j), h.seed);
+            let (x, z) = cluster(i, j);
+            assert!((x - h.x).hypot(z - h.z) < YARD * 2.5, "{i} {j}: {x} {z} is far from {} {}", h.x, h.z);
+        }
+        let ways: usize = yards.iter().map(|h| crate::himachal::Building::new(&land, h).surroundings(&land).ways.len()).sum();
+        println!("{} houses, {ways} ways", yards.len());
+        assert!(ways > yards.len() / 3);
     }
 }

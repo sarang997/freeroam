@@ -43,6 +43,9 @@ fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|a| a == "looks") {
         return tour::looks(&text("--folder", "out/looks/now"), &text("--only", ""));
     }
+    if args.first().is_some_and(|a| a == "towns") {
+        return tour::towns(&text("--folder", "out/towns/now"), &text("--only", ""), args.iter().any(|a| a == "--time"));
+    }
     if args.first().is_some_and(|a| a == "nights") {
         return tour::nights(&text("--folder", "out/nights/now"), &text("--only", ""), args.iter().any(|a| a == "--time"));
     }

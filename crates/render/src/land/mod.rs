@@ -121,7 +121,7 @@ fn crowns(core: &Core) -> w::TextureView {
     array_texture(&core.device, &core.queue, "Atlas conifers", &picture, Mips::Average)
 }
 
-fn block_texture(core: &Core, label: &str, blocks: &Blocks) -> w::TextureView {
+pub(crate) fn block_texture(core: &Core, label: &str, blocks: &Blocks) -> w::TextureView {
     use w::util::{DeviceExt, TextureDataOrder};
     let texture = core.device.create_texture_with_data(
         &core.queue,
@@ -159,7 +159,7 @@ fn woods_of(land: &Land, key: Key) -> Batch {
     homes_on(land, corner.x - 16., corner.y - 16., WOODS + 32., &mut homes);
     plants_on(land, &survey, corner.x, corner.y, WOODS, &homes, &mut grown);
     homes.retain(|h| h.x >= corner.x && h.x < corner.x + WOODS && h.z >= corner.y && h.z < corner.y + WOODS);
-    Batch { plants: plants_of(&grown, corner, |k| !matches!(k, Plant::Boulder | Plant::Shrub)), blocks: blocks::homes_of(&homes, corner) }
+    Batch { plants: plants_of(&grown, corner, |k| !matches!(k, Plant::Boulder | Plant::Shrub)), blocks: blocks::homes_of(land, &homes, corner) }
 }
 
 fn plants_of(rows: &[f32], corner: DVec2, which: impl Fn(Plant) -> bool) -> Vec<Instance> {
@@ -223,7 +223,9 @@ impl LandLayer {
             (0..plants.len()).map(of).collect()
         });
         woods.span = Span { near: HANDOVER, last: LAST, ..Span::default() };
-        let blocks = InstanceField::new(core, "blocks", 60_000, &blocks::meshes(), blocks::families);
+        let mut blocks = InstanceField::new(core, "blocks", 140_000, &blocks::meshes(), blocks::families);
+        // Closer by, buildings are those of the town layer.
+        blocks.span = Span { near: crate::town::MIDDLE, spares: blocks::ITEMS, casts_from: (crate::town::NEAR[0] + crate::town::NEAR[1]) / 2., ..Span::default() };
 
         let d = &core.device;
         let texture = |binding| w::BindGroupLayoutEntry {
@@ -254,7 +256,7 @@ impl LandLayer {
 
         let shared = include_str!("../core/instances.wgsl");
         let green = core.shader("plants", &[shared, include_str!("plants.wgsl")]);
-        let solid = core.shader("solids", &[shared, include_str!("solids.wgsl")]);
+        let solid = core.shader("solids", &[shared, &blocks::palette(), include_str!("solids.wgsl")]);
         let make = |shader, layout, field: &InstanceField, kind, vertex, fragment, cull| core.pipeline(&Paint { groups: &[layout, &field.layout], buffers: &[VERTEX], vertex, fragment, cull, ..Paint::new(vertex, shader, kind) });
         let back = Some(w::Face::Back);
         let (outbox, inbox) = channel();

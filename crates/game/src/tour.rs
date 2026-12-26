@@ -276,8 +276,43 @@ const NIGHTS: [(&str, &str, f32, f32, f32); 18] = [
     ("day_kullu", "^Kullu", 10., 0.38, 3900.),
 ];
 
+/// Views of houses, in the same way. `%` looks from low above the roofs, and `=` from the eyes of somebody on the road,
+/// toward the houses beside it.
+const TOWNS: [(&str, &str, f32, f32, f32); 22] = [
+    ("manali_street", "=Manali", 10., 0.3, 3900.),
+    ("manali_drive", "Manali", 10., 0.3, 3900.),
+    ("manali_low", "%Manali", 10., 0.3, 3900.),
+    ("manali_air", "^Manali", 10., 0.3, 3900.),
+    ("malana_low", "%Malana", 10., 0.3, 3900.),
+    ("malana_air", "^Malana", 10., 0.3, 3900.),
+    ("naggar_street", "=Naggar", 10., 0.3, 3900.),
+    ("naggar_low", "%Naggar", 10., 0.3, 3900.),
+    ("kullu_street", "=Kullu", 10., 0.3, 3900.),
+    ("kullu_low", "%Kullu", 10., 0.3, 3900.),
+    ("kaza_street", "=Kaza", 10., 0.3, 4900.),
+    ("kaza_low", "%Kaza", 10., 0.3, 4900.),
+    ("shimla_low", "%Shimla", 10., 0.3, 3900.),
+    ("rural_low", "%Jagatsukh", 10., 0.3, 3900.),
+    ("night_manali_street", "=Manali", 21., 0.15, 3900.),
+    ("night_manali_low", "%Manali", 21., 0.15, 3900.),
+    ("night_malana_low", "%Malana", 21., 0.15, 3900.),
+    ("night_kaza_low", "%Kaza", 21., 0.15, 4900.),
+    ("winter_manali_low", "%Manali", 10., 0.3, 1700.),
+    ("winter_naggar_street", "=Naggar", 10., 0.3, 1500.),
+    ("rain_naggar_street", "=Naggar", 10., 0.95, 3900.),
+    ("rain_manali_low", "%Manali", 10., 0.95, 3900.),
+];
+
+pub fn towns(folder: &str, only: &str, time: bool) -> anyhow::Result<()> {
+    views(&TOWNS, folder, only, time)
+}
+
 /// Takes each of `NIGHTS` whose name contains one of the words in `only`, or measures it at 900 and 1080 lines instead.
 pub fn nights(folder: &str, only: &str, time: bool) -> anyhow::Result<()> {
+    views(&NIGHTS, folder, only, time)
+}
+
+fn views(list: &[(&str, &str, f32, f32, f32)], folder: &str, only: &str, time: bool) -> anyhow::Result<()> {
     let gpu = Gpu::new(&Gpu::instance(), None)?;
     let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
     let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), "Kullu", "Manali", 22.)?;
@@ -285,16 +320,29 @@ pub fn nights(folder: &str, only: &str, time: bool) -> anyhow::Result<()> {
     let shots = [[1600, 900], [1920, 1080]].map(|size| Capture::new(&handle.device, size));
     let mut input = Input::default();
     input.press(winit::keyboard::KeyCode::Space, false);
-    for (name, place, hour, clouds, snow) in NIGHTS.into_iter().filter(|l| only.split(',').any(|o| l.0.contains(o))) {
+    for (name, place, hour, clouds, snow) in list.iter().copied().filter(|l| only.split(',').any(|o| l.0.contains(o))) {
         stage.hour = hour;
-        stage.sky = crate::stage::Sky { clouds, snow, ..crate::stage::Sky::VALLEY };
-        let bare = place.trim_start_matches(['^', '~', '*']);
+        stage.sky = crate::stage::Sky { clouds, snow, wet: if name.starts_with("rain") { 0.9 } else { 0. }, ..crate::stage::Sky::VALLEY };
+        let bare = place.trim_start_matches(['^', '~', '*', '%', '=']);
         let (x, z) = crate::stage::place_of(&stage.drive.land, bare).ok_or_else(|| anyhow::anyhow!("there is no place called {bare}"))?;
         anyhow::ensure!(stage.set_off(x, z), "no road to {bare}");
         if place.starts_with(['~', '*']) {
             let eye = glam::DVec3::new(x, stage.ground_at(x, z) + 90., z);
             let toward = if place.starts_with('*') { render::Moon::at(hour, &Default::default()).toward } else { glam::Vec3::new(0.6, 0.35, -0.75) };
             stage.look_at(eye, eye + toward.as_dvec3());
+        } else if place.starts_with('%') {
+            // From across the slope below, so that house stands above house.
+            let land = stage.drive.land.clone();
+            let lie = |d: f64| glam::DVec2::new(land.smooth_at(x - d, z) - land.smooth_at(x + d, z), land.smooth_at(x, z - d) - land.smooth_at(x, z + d)).normalize_or(glam::DVec2::Y);
+            let away = glam::DVec2::from_angle(0.6).rotate(lie(60.)) * 95.;
+            let target = glam::DVec3::new(x, stage.ground_at(x, z) + 2., z);
+            let (ex, ez) = (x + away.x, z + away.y);
+            stage.look_at(glam::DVec3::new(ex, (stage.ground_at(ex, ez) + 14.).max(target.y + 30.), ez), target);
+        } else if place.starts_with('=') {
+            let (at, turn) = (stage.drive.at(), stage.drive.turn());
+            let ahead = (turn * glam::Vec3::Z).as_dvec3();
+            let eye = at + glam::DVec3::Y * 1.9 + ahead * 5.;
+            stage.look_at(eye, eye + ahead + glam::DVec3::new(ahead.z, 0.16, -ahead.x) * 0.5);
         } else if bare != place {
             let k = stage.drive.land.data.places.iter().position(|p| p.name == bare).unwrap_or(0);
             stage.visit(k);

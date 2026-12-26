@@ -715,7 +715,8 @@ fn crate_of_fruit(m: &mut MeshMaker, fine: bool) {
         let y = 0.045 + k as f64 * 0.08;
         for (s, faces) in [(1., F | T | B), (-1., B | T | F)] {
             m.cube([0., y, s * d / 2.], [w, 0.065, 0.016], wood, faces);
-            m.cube([s * w / 2., y, 0.], [0.016, 0.065, d], wood, L | R | T);
+            // Only the top slats show their upper edge at the ends.
+            m.cube([s * w / 2., y, 0.], [0.016, 0.065, d], wood, if k == 2 { L | R | T } else { L | R });
         }
     }
     m.cube([0., 0.03, 0.], [w, 0.02, d], wood, T);
@@ -735,6 +736,11 @@ fn sacks(m: &mut MeshMaker, fine: bool) {
     for (k, (x, z, r, c)) in [(-0.24, 0., 0.2, [206, 164, 60]), (0.2, 0.04, 0.21, [178, 92, 52]), (0., -0.32, 0.2, [226, 214, 184])].into_iter().enumerate() {
         let h = 0.46 + k as f64 * 0.04;
         let jute = paint(Skin::CLOTH, [190, 162, 118]);
+        if !fine {
+            m.lathe([x, 0., z], &[[r * 0.94, 0.], [r * 1.04, h]], sides, jute);
+            m.lathe([x, h - 0.02, z], &[[r * 1.04, 0.], [0.005, 0.07]], sides, paint(Skin::CONCRETE, c));
+            continue;
+        }
         m.lathe([x, 0., z], &[[r * 0.86, 0.], [r * 1.06, h * 0.3], [r, h * 0.86], [r * 1.1, h], [r * 0.94, h]], sides, jute);
         m.lathe([x, h - 0.06, z], &[[r * 0.94, 0.], [r * 0.5, 0.07], [0.005, 0.11]], sides, paint(Skin::CONCRETE, c));
     }

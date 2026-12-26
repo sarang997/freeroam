@@ -87,7 +87,8 @@ struct Setup {
     near: [f32; 2],
     far: [f32; 2],
     last: [f32; 2],
-    pad2: [f32; 2],
+    /// Number of the first family that `near` leaves alone, and metres from which shadows are cast.
+    odd: [f32; 2],
 }
 
 struct Patch {
@@ -150,13 +151,17 @@ pub struct Span {
     pub far: [f32; 2],
     /// Range in which each thing has a distance of its own at which it is gone, or 0. It is drawn from the third number of its data.
     pub last: [f32; 2],
+    /// Families from this number on are there from the start, whatever `near` says.
+    pub spares: u32,
+    /// Metres nearer than which the others cast no shadows, because something finer does.
+    pub casts_from: f32,
     /// Whether new patches fade in instead of being there at once.
     pub soft: bool,
 }
 
 impl Default for Span {
     fn default() -> Self {
-        Self { near: [-2., -1.], far: [1e8, 2e8], last: [0.; 2], soft: false }
+        Self { near: [-2., -1.], far: [1e8, 2e8], last: [0.; 2], spares: 4096, casts_from: 0., soft: false }
     }
 }
 
@@ -561,7 +566,7 @@ impl InstanceField {
                 near: self.span.near,
                 far: self.span.far,
                 last: self.span.last,
-                pad2: [0.; 2],
+                odd: [self.span.spares as f32, self.span.casts_from],
             }),
         );
         q.write_buffer(&self.groups, 0, bytemuck::cast_slice(&self.list));

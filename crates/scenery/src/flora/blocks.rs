@@ -81,12 +81,7 @@ impl FloraPictures {
 
     fn write(&self, mark: u32) -> Vec<u8> {
         let mut out = mark.to_le_bytes().to_vec();
-        for b in self.parts() {
-            for n in [b.format as u32, b.width, b.height, b.layers, b.levels.len() as u32] {
-                out.extend(n.to_le_bytes());
-            }
-            b.levels.iter().for_each(|l| out.extend_from_slice(l));
-        }
+        self.parts().iter().for_each(|b| b.write(&mut out));
         out
     }
 
@@ -109,7 +104,7 @@ fn mark_of(plants: &[Plant]) -> u32 {
     })
 }
 
-fn number(rest: &mut &[u8]) -> Result<u32> {
+pub(crate) fn number(rest: &mut &[u8]) -> Result<u32> {
     let (head, tail) = rest.split_first_chunk::<4>().context("too short")?;
     *rest = tail;
     Ok(u32::from_le_bytes(*head))
@@ -122,8 +117,15 @@ impl Skins {
 }
 
 impl Blocks {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        for n in [self.format as u32, self.width, self.height, self.layers, self.levels.len() as u32] {
+            out.extend(n.to_le_bytes());
+        }
+        self.levels.iter().for_each(|l| out.extend_from_slice(l));
+    }
+
     /// Packs a sheet, or only two of its channels. Sizes that are less than one block are left out.
-    fn of(s: &Sheet, pair: Option<[usize; 2]>) -> Self {
+    pub(crate) fn of(s: &Sheet, pair: Option<[usize; 2]>) -> Self {
         let levels = s
             .levels
             .iter()
@@ -154,7 +156,7 @@ impl Blocks {
         Self { format: if pair.is_some() { Format::Bc5 } else { Format::Bc7Srgb }, width: s.width, height: s.height, layers: s.layers, levels }
     }
 
-    fn read(rest: &mut &[u8]) -> Result<Self> {
+    pub(crate) fn read(rest: &mut &[u8]) -> Result<Self> {
         let format = if number(rest)? == 0 { Format::Bc7Srgb } else { Format::Bc5 };
         let [width, height, layers, count] = [number(rest)?, number(rest)?, number(rest)?, number(rest)?];
         ensure!(width <= 4096 && height <= 4096 && layers <= 256 && count <= 12, "not a picture");

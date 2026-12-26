@@ -122,6 +122,9 @@ const fn town_reach(kind: PlaceKind) -> f64 {
     }
 }
 
+/// Old villages without a town around them: Malana, and those above Manali, Naggar and Jagatsukh. x, z and metres to the edge.
+const HAMLETS: [(f64, f64, f64); 5] = [(961.0, -15919.0, 105.0), (-420.0, -19560.0, 90.0), (-420.0, -17010.0, 85.0), (190.0, -18590.0, 80.0), (-1640.0, -14230.0, 80.0)];
+
 #[derive(Clone, Copy, Debug)]
 struct Town {
     x: f64,
@@ -140,10 +143,11 @@ struct Towns {
 }
 
 impl Towns {
-    fn new(data: &WorldData) -> Self {
+    fn new(data: &WorldData, hamlets: &[Town]) -> Self {
         let mut all: Vec<(i64, i64, usize, Town)> = Vec::new();
-        for (n, p) in data.places.iter().enumerate() {
-            let reach = town_reach(p.kind);
+        let places = data.places.iter().map(|p| Town { x: p.x, z: p.z, reach: town_reach(p.kind) }).chain(hamlets.iter().copied());
+        for (n, p) in places.enumerate() {
+            let reach = p.reach;
             if reach == 0.0 {
                 continue;
             }
@@ -346,6 +350,8 @@ pub struct Land {
     pub bounds: Bounds,
     lakes: Lakes,
     towns: Towns,
+    /// Whether houses gather in clusters with irregular plans. See `enliven`.
+    pub organic: bool,
     /// Made when somebody first asks: see `sites_of`, `sign_book` and `RoadNet`.
     pub(super) sites: OnceLock<super::sites::SiteBook>,
     pub(super) signs: OnceLock<super::signs::SignStore>,
@@ -371,7 +377,8 @@ impl Land {
         let mut land = Self {
             bounds,
             lakes: Lakes::new(&data),
-            towns: Towns::new(&data),
+            towns: Towns::new(&data, &[]),
+            organic: false,
             roads: Vec::new(),
             road_index: LineIndex::new::<RoadLine>(&[], 64.0),
             river_index: LineIndex::new(&data.rivers, 128.0),
@@ -383,6 +390,23 @@ impl Land {
         land.roads = land.data.roads.iter().enumerate().map(|(number, r)| ready_road(Arc::clone(r), number, |x, z| land.smooth_at(x, z))).collect();
         land.road_index = LineIndex::new(&land.roads, 64.0);
         land
+    }
+
+    /// Lets villages grow as they do in the hills: houses crowd around yards and lanes, their plans are irregular, and old
+    /// hamlets that the map only has names for are built. Roads and ground stay as they are. Without it every building stands
+    /// where the original game has it.
+    pub fn enliven(mut self) -> Self {
+        self.organic = true;
+        self.towns = Towns::new(&self.data, &HAMLETS.map(|(x, z, reach)| Town { x, z, reach }));
+        self
+    }
+
+    /// How deep a place lies inside an old hamlet: 1 in its middle, 0 outside.
+    pub fn hamlet(&self, x: f64, z: f64) -> f64 {
+        if !self.organic {
+            return 0.0;
+        }
+        HAMLETS.iter().map(|&(hx, hz, reach)| 1.0 - (x - hx).hypot(z - hz) / reach).fold(0.0, f64::max)
     }
 
     #[inline]

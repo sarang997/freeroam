@@ -1,4 +1,5 @@
 //! The map from Delhi to Spiti.
+pub mod building;
 mod cells;
 pub mod climate;
 pub mod cubic;
@@ -17,6 +18,7 @@ pub mod sites;
 pub mod street;
 pub mod things;
 
+pub use building::*;
 pub use climate::*;
 pub use cubic::cubic;
 pub use fields::*;

@@ -53,7 +53,7 @@ fn seed_of(data: vec3u, k: f32) -> f32 { return fract(sin(f32(data.z >> 16u) * 0
 @vertex fn block_vertex(@location(0) p: vec3f, @location(1) n: vec4f, @location(4) part: u32, @builtin(instance_index) i: u32) -> Block {
     let d = drawn(i);
     let data = vec3u(d.it.a, d.it.b, d.it.c);
-    let yaw = f32(data.z & 0xffffu) / 65535. * 2. * PI;
+    let yaw = select(f32(data.z & 0xfffu) / 4096., f32(data.z & 0xffffu) / 65535., part == 8u) * 2. * PI;
     let size = vec2f(f32(data.x & 0xffffu), f32(data.x >> 16u)) * 0.01;
     var at: vec3f;
     if part == 8u {
@@ -65,25 +65,36 @@ fn seed_of(data: vec3u, k: f32) -> f32 { return fract(sin(f32(data.z >> 16u) * 0
         if kind == 0u { at.y -= size.y - 0.015; }
         at.y += at.z * climb / sqrt(1. + climb * climb);
     } else {
-        let foot = f32(data.y & 0xffffu) * 0.01;
-        let floors = f32((data.y >> 16u) & 255u);
-        let style = (data.y >> 24u) & 15u;
+        let foot = f32(data.y & 0xfffu) * 0.01;
+        let floors = f32((data.y >> 12u) & 15u);
+        let style = (data.y >> 16u) & 15u;
+        let roof = (data.y >> 28u) & 3u;
+        let along = (data.y >> 31u) != 0u;
         let top = floors * STOREY;
         let half_ = size * 0.5;
-        let mud = style == 4u;
         switch part {
             case 0u: { at = vec3f(p.x * half_.x, mix(-foot - 0.4, top, p.y), p.z * half_.y); }
-            // Slab that the roof lies on, and the edge of the first floor on concrete frames.
+            // The slab of a flat roof and its parapet.
             case 1u: {
-                let out = select(0.45, 0.15, style > 1u);
-                at = vec3f(p.x * (half_.x + out), top - 0.05 + p.y * 0.2, p.z * (half_.y + out));
+                let out = select(0.3, 0.08, style == 4u);
+                at = vec3f(p.x * (half_.x + out * (1. - p.y)), top - 0.05 + p.y * 0.75, p.z * (half_.y + out * (1. - p.y)));
             }
-            case 2u: { at = vec3f(p.x * (half_.x + 0.02), top + 0.1 + p.y * select(0.75, 0.45, mud), p.z * (half_.y + 0.02)); }
             case 3u, 4u: {
-                let over = select(vec2f(0.75, 0.9), vec2f(0.), part == 4u);
-                let rise = size.y * select(0.27, 0.36, style == 3u);
-                // Eaves hang as much below the wall as they reach out.
-                at = vec3f(p.x * (half_.x + over.x), top + 0.12 + p.y * rise - (1. - p.y) * over.y * rise / half_.y, p.z * (half_.y + over.y));
+                let pitch = f32((data.z >> 12u) & 15u) / 16.;
+                let shed = roof == 3u;
+                let hip = roof == 2u;
+                // Half of its length along the ridge and across it.
+                let l = select(half_.yx, half_, along || shed);
+                let over = select(vec2f(0.6, select(0.75, 1.7, style == 3u)), vec2f(0.), part == 4u && !hip);
+                var u = p.x * (l.x + select(over.x, over.y, hip));
+                var v = p.z * (l.y + over.y);
+                let rise = select(l.y * pitch, size.y * pitch * 0.45, shed);
+                var y = mix(-over.y * select(pitch, 0., shed), rise, p.y);
+                if p.y > 0.5 {
+                    if hip { u = sign(p.x) * max(l.x - l.y, 0.); y = min(l.x, l.y) * pitch; }
+                    if shed { v = l.y; }
+                }
+                at = select(vec3f(v, top + 0.12 + y, -u), vec3f(u, top + 0.12 + y, v), along || shed);
             }
             // Timber houses have a wooden gallery around the upper floor. Others have a balcony in front.
             case 5u: {
@@ -93,36 +104,25 @@ fn seed_of(data: vec3u, k: f32) -> f32 { return fract(sin(f32(data.z >> 16u) * 0
                 at = vec3f(p.x * wide.x, low + p.y * high, select(half_.y + 0.45 + p.z * 0.5, p.z * wide.y, style == 3u));
                 if floors < 2. { at = vec3f(0., top, 0.); }
             }
-            case 6u: { at = vec3f((seed_of(data, 1.) - 0.5) * half_.x + p.x * 0.55, top + 0.15 + p.y * 1.45, (seed_of(data, 2.) - 0.5) * half_.y + p.z * 0.55); }
-            default: { at = vec3f(p.x * 1.1, -foot - 0.3 + p.y * (foot + 0.32), half_.y + 0.6 + p.z * 0.6); }
+            default: {
+                at = vec3f((seed_of(data, 1.) - 0.5) * half_.x + p.x * 0.55, top + 0.15 + p.y * 1.45, (seed_of(data, 2.) - 0.5) * half_.y + p.z * 0.55);
+                if style == 4u { at = vec3f(0., top, 0.); }
+            }
         }
     }
     let rel = d.rel + turned(at, yaw);
-    return Block(f.clip_from_rel * vec4f(rel, 1.), rel, at, part, data, yaw, n.xyz, d.fade);
+    // The ends of a hipped roof are roof as well.
+    let kind = select(part, 3u, part == 4u && ((data.y >> 28u) & 3u) == 2u);
+    return Block(f.clip_from_rel * vec4f(rel, 1.), rel, at, kind, data, yaw, n.xyz, d.fade);
 }
 
 fn wall_paint(style: u32, data: vec3u) -> vec3f {
-    let a = seed_of(data, 3.);
-    let b = 0.82 + 0.25 * seed_of(data, 4.);
-    if style == 4u { return vec3f(0.62, 0.59, 0.53) * b; }
-    if style == 3u { return vec3f(0.33, 0.30, 0.26) * b; }
-    if style == 1u { return vec3f(0.33, 0.15, 0.09) * b; }
-    // Weathered plaster in the colours of the hills.
-    var c = vec3f(0.60, 0.57, 0.50);
-    if a > 0.30 { c = vec3f(0.56, 0.46, 0.30); }
-    if a > 0.45 { c = vec3f(0.34, 0.47, 0.50); }
-    if a > 0.58 { c = vec3f(0.55, 0.33, 0.25); }
-    if a > 0.70 { c = vec3f(0.42, 0.50, 0.36); }
-    if a > 0.82 { c = vec3f(0.36, 0.34, 0.32); }
-    return c * b;
+    let c = PAINTS[(data.y >> 20u) & 15u] * (0.84 + 0.18 * seed_of(data, 4.));
+    // Stone laced with beams is darker than any plaster.
+    if style == 3u { return vec3f(0.33, 0.30, 0.26); }
+    return c * 0.86;
 }
-fn tin(data: vec3u) -> vec3f {
-    let a = seed_of(data, 5.);
-    if a < 0.32 { return vec3f(0.075, 0.17, 0.125); }
-    if a < 0.55 { return vec3f(0.24, 0.065, 0.045); }
-    if a < 0.74 { return vec3f(0.08, 0.15, 0.25); }
-    return vec3f(0.29, 0.27, 0.25);
-}
+fn tin(data: vec3u) -> vec3f { return SHEETS[(data.y >> 24u) & 15u]; }
 
 @fragment fn block_fragment(v: Block) -> @location(0) vec4f {
     if faded(v.fade, v.clip.xy) { discard; }
@@ -180,9 +180,9 @@ fn tin(data: vec3u) -> vec3f {
         return finish(lit(s), v.rel);
     }
 
-    let style = (v.data.y >> 24u) & 15u;
-    let shop = (v.data.y >> 28u) != 0u;
-    let floors = f32((v.data.y >> 16u) & 255u);
+    let style = (v.data.y >> 16u) & 15u;
+    let shop = ((v.data.y >> 30u) & 1u) != 0u;
+    let floors = f32((v.data.y >> 12u) & 15u);
     let size = vec2f(f32(v.data.x & 0xffffu), f32(v.data.x >> 16u)) * 0.01;
     let paint = wall_paint(style, v.data);
     let wood = vec3f(0.155, 0.085, 0.045) * (0.7 + 0.6 * noise(vec2f(wall.x / 1., wall.y / 16.)).y);
@@ -262,8 +262,9 @@ fn tin(data: vec3u) -> vec3f {
             if style == 0u && abs(y) < 0.09 && storey > 0. { s.albedo = vec3f(0.42, 0.40, 0.37) * (0.7 + 0.5 * dirt.x); }
         }
     }
-    if v.part == 1u || v.part == 7u { s.albedo = vec3f(0.36, 0.345, 0.32) * (0.6 + 0.6 * grit.b) * (0.75 + 0.5 * dirt.x); }
-    if v.part == 2u && style == 4u && v.at.y > floors * STOREY + 0.35 { s.albedo = wood * (0.8 + 0.8 * step(0.4, fract(wall.x / 0.16))); }
+    if v.part == 1u { s.albedo = vec3f(0.36, 0.345, 0.32) * (0.6 + 0.6 * grit.b) * (0.75 + 0.5 * dirt.x); }
+    if v.part == 1u && style == 4u { s.albedo = mix(paint, wood * 1.6, step(floors * STOREY + 0.3, v.at.y)); }
+    if v.part == 1u && style != 4u { s.albedo = mix(s.albedo, paint * 0.9, step(floors * STOREY + 0.12, v.at.y) * step(face.y, 0.5)); }
     if v.part == 6u { s.albedo = vec3f(0.018); s.rough = 0.45; }
     if v.part == 5u {
         s.albedo = wood * 1.25;
@@ -281,13 +282,13 @@ fn tin(data: vec3u) -> vec3f {
     }
     // Walls face away from their own windows, and roofs lie above them.
     s.homely = 0.4;
-    if v.part == 3u || v.part == 2u || v.part == 6u { s.homely = 0.12; }
+    if v.part == 3u || v.part == 1u || v.part == 6u { s.homely = 0.12; }
     if v.part == 3u {
-        if style == 3u {
+        if style == 3u && ((v.data.y >> 24u) & 15u) >= 8u {
             // Slates, each a little different.
             let r = floor(v.at.z / 0.34);
             let q = vec2f(floor(v.at.x / 0.42 + r * 0.5), r);
-            s.albedo = vec3f(0.145, 0.150, 0.158) * (0.6 + 0.8 * hash21(q)) * mix(0.6, 1., smoothstep(0., 0.2, fract(v.at.z / 0.34)));
+            s.albedo = tin(v.data) * 1.25 * (0.6 + 0.8 * hash21(q)) * mix(0.6, 1., smoothstep(0., 0.2, fract(v.at.z / 0.34)));
             s.rough = 0.65;
         } else {
             let rust = smoothstep(0.5, 0.75, noise(w.xz / 16.).x + 0.2 * grit.b);

@@ -10,6 +10,7 @@ use sim::Gaze;
 use render::air::{AirLayer, SprayWheel, WheelSpray};
 use render::ground::{FarMap, GroundLayer, Study};
 use render::land::LandLayer;
+use render::town::TownLayer;
 use render::traffic::{Car, DistantLayer, TrafficLayer, Watch};
 use render::truck::{Pose, TruckLayer};
 use render::{caster_at, sun_at, Air, Camera, FrameState, Gpu, Headlamps, Layer, Night, Renderer, Settings, Shade};
@@ -23,6 +24,7 @@ const SHADE_STEPS: [f64; 2] = [12., 64.];
 const SHADE_SLACK: [f64; 2] = [900., 6000.];
 /// Pictures of plants are painted once and kept here.
 const PLANTS: &str = "out/cache/plants.bin";
+const TOWN: &str = "out/cache/town.bin";
 
 /// The places on the number keys, in Atlas's order.
 pub const SPOTS: [&str; 8] = ["Manali", "Rohtang La", "Kullu", "Malana", "Kaza", "Jalori Pass", "Chandratal", "Delhi"];
@@ -45,14 +47,16 @@ pub struct Sky {
     /// Real metres above which snow lies.
     pub snow: f32,
     pub wind: f32,
+    /// Water left on roads, walls and roofs by rain.
+    pub wet: f32,
 }
 
 impl Sky {
     /// Atlas's four kinds of weather.
-    pub const CLEAR: Self = Self { clouds: 0.15, haze: 0.35, mist: 0., snow: 4150., wind: 0.2 };
-    pub const VALLEY: Self = Self { clouds: 0.38, haze: 0.82, mist: 0.19, snow: 3900., wind: 0.3 };
-    pub const MIST: Self = Self { clouds: 0.51, haze: 0.94, mist: 0.72, snow: 3900., wind: 0.45 };
-    pub const WINTER: Self = Self { clouds: 0.39, haze: 0.92, mist: 0.31, snow: 1860., wind: 0.6 };
+    pub const CLEAR: Self = Self { clouds: 0.15, haze: 0.35, mist: 0., snow: 4150., wind: 0.2, wet: 0. };
+    pub const VALLEY: Self = Self { clouds: 0.38, haze: 0.82, mist: 0.19, snow: 3900., wind: 0.3, wet: 0. };
+    pub const MIST: Self = Self { clouds: 0.51, haze: 0.94, mist: 0.72, snow: 3900., wind: 0.45, wet: 0. };
+    pub const WINTER: Self = Self { clouds: 0.39, haze: 0.92, mist: 0.31, snow: 1860., wind: 0.6, wet: 0. };
 }
 
 /// A view that can be returned to.
@@ -158,6 +162,7 @@ pub struct Stage {
     pub moved: u32,
     ground: GroundLayer,
     things: LandLayer,
+    town: TownLayer,
     truck: TruckLayer,
     traffic: TrafficLayer,
     distant: DistantLayer,
@@ -179,11 +184,12 @@ pub fn place_of(land: &Land, name: &str) -> Option<(f64, f64)> {
 impl Stage {
     pub fn new(gpu: Gpu, format: wgpu::TextureFormat, settings: Settings, from: &str, to: &str, hour: f32) -> anyhow::Result<Self> {
         let renderer = Renderer::new(gpu, format, settings)?;
-        let land = Arc::new(Land::load(include_bytes!("../../../assets/himachal.world"))?);
+        let land = Arc::new(Land::load(include_bytes!("../../../assets/himachal.world"))?.enliven());
         let place = |name: &str| place_of(&land, name).ok_or_else(|| anyhow::anyhow!("there is no place called {name}"));
         let (from, to) = (place(from)?, place(to)?);
         let ground = GroundLayer::new(&renderer.core, land.clone());
         let things = LandLayer::new(&renderer.core, land.clone(), &ground.scans, Path::new(PLANTS));
+        let town = TownLayer::new(&renderer.core, land.clone(), Path::new(TOWN));
         let truck = TruckLayer::new(&renderer.core)?;
         let traffic = TrafficLayer::new(&renderer.core)?;
         let dust = AirLayer::new(&renderer.core);
@@ -197,7 +203,7 @@ impl Stage {
         }
         let distant = DistantLayer::new(&renderer.core, land.clone());
         let shader = Shader::new(ground.map.clone(), land.clone());
-        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, lighting: Lighting::default(), nightly: Nightly::default(), pupil: Eye::default(), seen_from: (DVec3::ZERO, hour), deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, chosen: 0, moved: 0, ground, things, truck, traffic, distant, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25 };
+        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, lighting: Lighting::default(), nightly: Nightly::default(), pupil: Eye::default(), seen_from: (DVec3::ZERO, hour), deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, chosen: 0, moved: 0, ground, things, town, truck, traffic, distant, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25 };
         stage.drive.open_road(hour);
         stage.settle();
         Ok(stage)
@@ -233,6 +239,7 @@ impl Stage {
         self.camera.snap(at, turn, &self.drive);
         self.ground.settle(&self.renderer.core, self.camera.eye);
         self.things.settle(&self.renderer.core, self.camera.eye);
+        self.town.settle(&self.renderer.core, self.camera.eye);
         let sun = caster_at(self.hour, &self.night(at));
         self.shader.update(&self.renderer, at, sun, true);
     }
@@ -517,6 +524,7 @@ impl Stage {
             cloud: sky.clouds,
             haze: sky.haze + self.nightly.fog * dark * 0.7,
             wind: sky.wind,
+            wet: sky.wet,
             // At night cold air gathers on the floor of the valley.
             veil: sky.mist * 0.35 + self.nightly.fog * dark * 0.55,
             deck: self.deck,
@@ -556,6 +564,7 @@ impl Stage {
                 self.distant.hour = self.hour;
                 layers.push(&mut self.distant);
             }
+            layers.push(&mut self.town);
             layers.push(&mut self.things);
         }
         layers.push(&mut self.ground);
