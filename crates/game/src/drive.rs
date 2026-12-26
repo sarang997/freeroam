@@ -1,5 +1,6 @@
 //! One truck on the roads of Himachal: the window of physics around it, stepped 60 times a second, and what the picture
 //! needs from it in world coordinates.
+use crate::cabin::Cabin;
 use crate::camera::Surroundings;
 use glam::{DVec3, Quat, Vec3};
 use render::traffic::{Car, WHEELS};
@@ -31,6 +32,10 @@ pub struct Drive {
     pub flow: Option<RoadTraffic>,
     /// Whether the player sounds the horn.
     pub horn: bool,
+    /// The key, the lamps and the indicators.
+    pub cabin: Cabin,
+    /// The brake holds a truck that stands with its engine off.
+    pub parked: bool,
     /// Goes up when all of the traffic has been put somewhere at once.
     pub cuts: u32,
     gathered: (f64, f64),
@@ -62,7 +67,7 @@ impl Drive {
         let (roaming, mut sim) = Roaming::new(land.clone(), start, Supply::Background);
         sim.add_truck(TRUCK, None);
         let now = moment(&sim);
-        Self { sim, flow: None, horn: false, cuts: 0, gathered: (0., 0.), spots: Default::default(), land, roaming, clock: FixedClock::new(sim::MAX_CATCH_UP_STEPS), before: now, now }
+        Self { sim, flow: None, horn: false, cabin: Cabin::default(), parked: false, cuts: 0, gathered: (0., 0.), spots: Default::default(), land, roaming, clock: FixedClock::new(sim::MAX_CATCH_UP_STEPS), before: now, now }
     }
 
     /// Lets other vehicles onto the roads.
@@ -150,7 +155,11 @@ impl Drive {
     }
 
     /// Exactly one tick.
-    pub fn step(&mut self, input: ControlInput) {
+    pub fn step(&mut self, mut input: ControlInput) {
+        let running = self.cabin.running();
+        self.parked = !running && (self.parked || self.speed().abs() < 0.5);
+        input.handbrake |= self.parked;
+        self.sim.trucks[0].running = running;
         self.sim.begin_step(&[(TRUCK, input)]);
         if let Some(flow) = &mut self.flow {
             if self.horn && self.sim.tick % 15 == 0 {

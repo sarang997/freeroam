@@ -165,7 +165,9 @@ impl Country {
         let warmth = 31. - here.real * 0.0062 - 6. * night - ((4000. - scene.snow) / 200.).clamp(0., 12.);
         // Two slow swells that never quite repeat, on top of what the weather asks for.
         let swell = 0.72 + 0.2 * (self.time * 0.21).sin() + 0.16 * (self.time * 0.073 + 2.).sin();
-        let blow = scene.wind * swell;
+        // Everything out there comes forward once the engine is off, and the wind should not drown it.
+        let calm = scene.drive.cabin.calm;
+        let blow = scene.wind * swell * (1. - 0.3 * calm);
         let high = smooth(2300., 3900., here.real);
         let howl = smooth(0.34, 0.95, scene.wind * (0.72 + 0.45 * high)) * swell;
         for (i, side) in SIDES.into_iter().enumerate() {
@@ -310,7 +312,7 @@ impl Country {
         };
         let d = &mut self.due;
         // Birds sing most at dawn, and hardly at all on a frozen pass.
-        let lively = ((1. - night) * (0.55 + 0.45 * dawn) * smooth(-6., 6., warmth) + night * 0.16 * warm).max(0.05).powf(0.8);
+        let lively = ((1. - night) * (0.55 + 0.45 * dawn) * smooth(-6., 6., warmth) + night * 0.16 * warm).max(0.05).powf(0.8) * (1. + 0.7 * scene.drive.cabin.calm);
         if due(&mut d.bird, desk, 1.2 / lively, 5.5 / lively) {
             bird(desk, scene, &here, night > 0.6);
         }

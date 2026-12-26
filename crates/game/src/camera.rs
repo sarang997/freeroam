@@ -11,6 +11,8 @@ const DISTANCES: [Boom; 3] = [
     Boom { back: 4.6, up: 1.7 },
 ];
 const ZOOM: (f32, f32) = (0.55, 2.4);
+/// The farthest that it goes while the truck rests, to take in the country around.
+const RESTING: f32 = 5.;
 /// Closest the camera comes to the middle of the truck, which keeps it outside the bodywork.
 const NEAREST: f32 = 3.9;
 /// Lowest and highest angle of the boom, in radians.
@@ -57,6 +59,8 @@ pub struct ChaseCamera {
     wanted: Orbit,
     orbit: Orbit,
     idle: f32,
+    /// The truck stands with its engine off.
+    pub resting: bool,
 }
 
 impl Default for ChaseCamera {
@@ -81,6 +85,7 @@ impl Default for ChaseCamera {
             wanted: level,
             orbit: level,
             idle: 0.,
+            resting: false,
         }
     }
 }
@@ -100,7 +105,7 @@ impl ChaseCamera {
 
     /// Above 1 moves away and below 1 moves closer.
     pub fn zoom_by(&mut self, factor: f32) {
-        self.wanted.zoom = (self.wanted.zoom * factor).clamp(ZOOM.0, ZOOM.1);
+        self.wanted.zoom = (self.wanted.zoom * factor).clamp(ZOOM.0, if self.resting { RESTING } else { ZOOM.1 });
     }
 
     /// Jumps straight behind the truck, after a spawn or recovery.
@@ -185,6 +190,9 @@ impl ChaseCamera {
 
     fn ease(&mut self, speed: f32, dt: f32) {
         let (wanted, orbit) = (&mut self.wanted, &mut self.orbit);
+        if !self.resting {
+            wanted.zoom = wanted.zoom.min(ZOOM.1);
+        }
         self.idle += dt;
         if self.idle > RECENTRE_SECONDS && speed.abs() > 2.5 {
             // Unwind the short way round.
@@ -247,6 +255,22 @@ mod tests {
             assert!(c.eye.y >= 100.5);
         }
         assert!(c.forward.y > 0.2, "looks up to the sky");
+    }
+
+    #[test]
+    fn a_resting_truck_is_seen_from_farther_away() {
+        let mut c = ChaseCamera::default();
+        let open = Flat { wall: 99. };
+        c.snap(AT, Quat::IDENTITY, &open);
+        let mut far = |resting| {
+            c.resting = resting;
+            c.zoom_by(100.);
+            (0..120).for_each(|_| c.update(AT, Quat::IDENTITY, 0., 1. / 60., &open));
+            c.eye.distance(AT)
+        };
+        let (driving, resting) = (far(false), far(true));
+        assert!(resting > driving * 1.8);
+        assert!((far(false) - driving).abs() < 0.2);
     }
 
     #[test]

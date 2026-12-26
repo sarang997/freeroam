@@ -61,6 +61,7 @@ impl Ear {
 
     fn tick(&mut self, input: ControlInput) {
         self.drive.advance(1. / 60., || (input, false));
+        self.drive.cabin.update(1. / 60., false, 0., input.steer as f32, input.throttle > 0.);
         self.listen(None, input.handbrake);
     }
 
@@ -68,6 +69,21 @@ impl Ear {
     fn level(&self, from: f32, to: f32) -> f32 {
         let part = &self.heard[(from * RATE as f32) as usize * 2..(to * RATE as f32) as usize * 2];
         (part.iter().map(|v| v * v).sum::<f32>() / part.len() as f32).sqrt()
+    }
+
+    /// The same below about 90 Hz, where engines are and birds are not.
+    fn rumble(&self, from: f32, to: f32) -> f32 {
+        let part = &self.heard[(from * RATE as f32) as usize * 2..(to * RATE as f32) as usize * 2];
+        let (mut low, mut sum) = ([0f32; 3], 0.);
+        for v in part.iter().step_by(2) {
+            let mut v = *v;
+            for l in &mut low {
+                *l += (v - *l) * 0.012;
+                v = *l;
+            }
+            sum += v * v;
+        }
+        (sum * 2. / part.len() as f32).sqrt()
     }
 
     fn save(&self, name: &str) {
@@ -115,7 +131,7 @@ fn a_drive_among_traffic_is_heard_and_costs_next_to_nothing() {
     println!("level {:.3}, peak {peak:.2}, {most} voices at most, {:.2} % of one core to mix, {asking:.0} us a picture, at most {:.0} us", ear.level(2., 40.), share * 100., slowest.as_secs_f64() * 1e6);
     assert!(ear.heard.iter().all(|v| v.is_finite()));
     assert!((0.03..0.5).contains(&ear.level(2., 40.)));
-    assert!(peak <= 1.0 && most < 50);
+    assert!(peak <= 1.0 && most < 70);
     // Generous, because other tests run at the same time.
     assert!(share < 0.08 && asking < 400.);
 }
@@ -185,4 +201,107 @@ fn vehicles_are_heard_on_the_side_that_they_are_on() {
         break;
     }
     assert!(heard > 0 && right_ways == heard, "{right_ways} of {heard}");
+}
+
+#[test]
+fn an_engine_that_is_off_leaves_the_country_to_be_heard() {
+    use crate::input::Action;
+    let mut ear = Ear::new(place("Marhi"), 7., false);
+    (0..180).for_each(|_| ear.tick(STILL));
+    ear.drive.cabin.work(Action::Engine);
+    (0..480).for_each(|_| ear.tick(STILL));
+    let stood = ear.drive.at();
+    // The pedal does nothing now.
+    (0..120).for_each(|_| ear.tick(ControlInput { handbrake: false, ..PEDAL }));
+    assert!(ear.drive.at().distance(stood) < 0.05, "it stays where it is");
+    ear.drive.cabin.work(Action::Engine);
+    (0..240).for_each(|_| ear.tick(STILL));
+    ear.save("key");
+    let (idle, off, crank, again) = (ear.rumble(1.5, 3.), ear.rumble(6., 11.), ear.rumble(13.2, 13.8), ear.rumble(15.5, 16.9));
+    let country = ear.level(6., 11.);
+    println!("idling {idle:.4}, off {off:.4}, starter {crank:.4}, idling again {again:.4}, the country {country:.4}");
+    assert!(off < idle * 0.5 && (0.005..0.08).contains(&country) && crank > off * 2. && (0.7..1.4).contains(&(again / idle)));
+    (0..180).for_each(|_| ear.tick(PEDAL));
+    assert!(ear.drive.at().distance(stood) > 2., "and drives again");
+}
+
+#[test]
+fn a_truck_rolls_without_its_engine_and_brakes_and_then_stays() {
+    use crate::input::Action;
+    let mut ear = Ear::new(place("Kullu"), 12., false);
+    (0..170).for_each(|_| ear.tick(PEDAL));
+    let fast = ear.drive.speed();
+    ear.drive.cabin.work(Action::Engine);
+    (0..60).for_each(|_| ear.tick(ControlInput { handbrake: false, ..STILL }));
+    assert!(ear.drive.speed() > fast * 0.5 && !ear.drive.parked, "it rolls on: {fast} and then {}", ear.drive.speed());
+    // The brake must not turn into reverse.
+    (0..600).for_each(|_| ear.tick(ControlInput { brake: 1., handbrake: false, ..STILL }));
+    assert!(ear.drive.parked && ear.drive.speed().abs() < 0.05 && !ear.drive.braking().1);
+}
+
+#[test]
+fn a_muddy_road_is_heard_as_earth() {
+    let land = Land::load(include_bytes!("../../../../assets/himachal.world")).unwrap();
+    // The longest soft stretch of any track.
+    let mut best = (0, (0., 0.));
+    for road in &land.roads {
+        let mut run = 0;
+        for i in 0..road.count {
+            let soft = road.kind[i] == world::RoadKind::Track && world::value_noise(road.x[i] * 0.03, road.z[i] * 0.03, 411) > 0.8;
+            run = if soft { run + 1 } else { 0 };
+            if run > best.0 {
+                best = (run, (road.x[i - run / 2], road.z[i - run / 2]));
+            }
+        }
+    }
+    let mut ear = Ear::new(best.1, 12., false);
+    let mut on_mud = 0;
+    for _ in 0..300 {
+        let throttle = if ear.drive.speed() < 5.5 { 0.6 } else { 0. };
+        ear.tick(ControlInput { throttle, handbrake: false, ..STILL });
+        on_mud += ear.drive.truck().wheels.iter().filter(|w| w.surface == world::Surface::Mud).count();
+    }
+    ear.save("mud");
+    println!("{} samples of soft road, {:.0} % of the drive on mud, level {:.3}", best.0, on_mud as f32 / 12., ear.level(1., 5.));
+    assert!(on_mud > 300);
+}
+
+#[test]
+fn traffic_is_heard_going_past_the_roadside() {
+    let mut ear = {
+        // Half way between two towns.
+        let (a, b) = (place("Kullu"), place("Manali"));
+        Ear::new(((a.0 + b.0) / 2., (a.1 + b.1) / 2.), 17., true)
+    };
+    ear.drive.cabin.work(crate::input::Action::Engine);
+    // The truck stands in its lane and keeps others waiting, so the listener stands farther along, beside the road.
+    let eye = {
+        let (land, at) = (ear.drive.land.clone(), ear.drive.at());
+        let net = RoadNet::new(&land);
+        let on = net.nearest(at.x, at.z, 30., None).unwrap();
+        let line = &land.roads[on.road];
+        let i = (on.s / ROAD_STEP) as usize + 60;
+        DVec3::new(line.x[i] + f64::from(line.hz[i]) * 7., land.smooth_at(line.x[i], line.z[i]) + 1.7, line.z[i] - f64::from(line.hx[i]) * 7.)
+    };
+    let (mut most, mut near, mut far) = (0, vec![], vec![]);
+    for k in 0..60 * 60 {
+        ear.drive.advance(1. / 60., || (STILL, false));
+        ear.drive.cabin.update(1. / 60., false, 0., 0., false);
+        ear.listen(Some(eye), false);
+        most = most.max(ear.band.desk.busy());
+        let closest = ear.cars.iter().filter(|c| c.here && c.speed.abs() > 5.).map(|c| c.at.distance(eye)).fold(f64::MAX, f64::min);
+        if k > 300 && k % 15 == 14 {
+            let level = ear.level((k - 14) as f32 / 60., (k + 1) as f32 / 60.);
+            if closest < 9. {
+                near.push(level);
+            } else if closest > 60. {
+                far.push(level);
+            }
+        }
+    }
+    ear.save("roadside");
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+    let peak = ear.heard.iter().fold(0f32, |m, v| m.max(v.abs()));
+    println!("beside {:.3} ({}), nobody near {:.3} ({}), peak {peak:.2}, {} went past, {most} voices", mean(&near), near.len(), mean(&far), far.len(), ear.band.traffic.passes());
+    assert!(ear.band.traffic.passes() > 2 && mean(&near) > mean(&far) * 1.5 && peak <= 1. && most < 70);
 }

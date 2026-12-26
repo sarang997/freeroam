@@ -1,5 +1,6 @@
 //! The player's truck: engine, turbo, gears, tyres, springs, knocks and horn.
 use super::{clamp01, damp, shelter, Scene};
+use crate::cabin::{Engine, RUN_DOWN};
 use audio::bank::{EngineName, Name};
 use audio::mixer::{Bus, Desk, Held, Hit, Spot, Strip, Wave, BONNET, EASE, OWN};
 use audio::textures::TREAD_SPEED;
@@ -8,8 +9,9 @@ use sim::{x, TruckState, TUNING, WHEEL_STRIDE};
 use std::f32::consts::TAU;
 use world::Surface;
 
-const LOOPS: [Name; 11] = [
-    Name::GravelCrunch, Name::GravelRoar, Name::TarmacRoar, Name::TreadHum, Name::GrassSwish, Name::MudSquelch, Name::WaterSplash, Name::Squeal, Name::StonePings, Name::WindRush, Name::Rattle,
+const LOOPS: [Name; 13] = [
+    Name::GravelCrunch, Name::GravelRoar, Name::TarmacRoar, Name::TreadHum, Name::GrassSwish, Name::MudSquelch, Name::WaterSplash, Name::Squeal, Name::StonePings, Name::WindRush, Name::Rattle, Name::SoftEarth,
+    Name::Intake,
 ];
 
 /// Shares of the wheels that stand on each kind of ground.
@@ -60,13 +62,20 @@ pub struct TruckVoice {
     scraped: f64,
     hunting: f32,
     hidden: f32,
+    /// What the engine did in the last picture, how fast it turned, and the starter while it can still be cut short.
+    engine_was: Option<Engine>,
+    turned: f32,
+    starter: Option<Held>,
+    next_tick: f64,
+    clicks: Option<u32>,
+    blinked: bool,
 }
 
 impl TruckVoice {
     pub fn new(_: &mut Desk) -> Self {
         Self {
             spot: None, engine: None, loops: Default::default(), whistle: None, whine: None, horn: None, lengths: [0.; 4], velocity: Vec3::ZERO, load: 0., boost: 0., shake: 0., slide: 0., gears: None,
-            pressed: false, held: true, moved: None, wet: false, quiet_until: 0., scraped: 0., hunting: 0., hidden: 0.,
+            pressed: false, held: true, moved: None, wet: false, quiet_until: 0., scraped: 0., hunting: 0., hidden: 0., engine_was: None, turned: 800., starter: None, next_tick: 0., clicks: None, blinked: false,
         }
     }
 
@@ -111,9 +120,10 @@ impl TruckVoice {
 
         // Engine.
         let throttle = if s[x::DIRECTION] == -1. { s[x::BRAKE] } else { s[x::THROTTLE] };
-        let rpm = (truck.rpm() as f32).max(500.);
+        let (rpm, alive, kick) = self.turn_over(desk, scene, (truck.rpm() as f32).max(500.), out, level);
+        let throttle = if alive < 1. { 0. } else { throttle };
         let shifting = s[x::SHIFT_TIMER] > 0.;
-        self.load += (if shifting { 0.15 } else { throttle } - self.load) * damp(if shifting { 26. } else { 13. }, dt);
+        self.load += (if shifting { 0.15 } else { throttle.max(kick) } - self.load) * damp(if shifting { 26. } else { 13. }, dt);
         self.boost += (throttle * clamp01((rpm - 1250.) / 1500.) - self.boost) * damp(if throttle > self.boost { 2.6 } else { 4.5 }, dt);
         self.hunting = (self.hunting + dt) % 1000.;
         // An idling diesel is never perfectly steady.
@@ -121,12 +131,13 @@ impl TruckVoice {
         let hunt = 1. + (0.006 * idle + 0.0015) * ((self.hunting * 5.3).sin() + (self.hunting * 8.9 + 1.).sin());
         let revs = clamp01((rpm - 750.) / 3600.);
         if let Some(engine) = &self.engine {
-            desk.rev(engine, rpm * hunt, self.load, level * (0.21 + 0.2 * revs + 0.42 * self.load * (0.5 + 0.5 * revs)), pitch, 0.03);
+            desk.rev(engine, rpm * hunt, self.load, alive * level * (0.2 + 0.2 * revs + 0.44 * self.load * (0.5 + 0.5 * revs)), pitch, 0.03);
         }
         if self.spot.is_none() {
             let to = (scene.eye - at).as_vec3();
             let facing = to.dot(turn * Vec3::Z) / to.length().max(1.);
-            desk.brighten(facing * 3.5 - 0.5);
+            // It mumbles along on a light pedal and opens up on a heavy one.
+            desk.brighten(facing * 3. - 2.5 + 3.5 * self.load);
         }
         if let Some(whistle) = &mut self.whistle {
             desk.set(whistle, 0.011 * self.boost.powf(1.6), 2700. + 5200. * self.boost + rpm * 0.35, 0.05);
@@ -139,7 +150,7 @@ impl TruckVoice {
             desk.set(whine, gain, (turns * if low { 118. } else { 41. }).clamp(30., 1900.), 0.05);
         }
 
-        self.roll(desk, scene, &s, out, pace, speed, level);
+        self.roll(desk, scene, &s, out, pace, speed, level, alive * self.load * (0.25 + 0.75 * revs));
         if moved {
             self.quiet_until = desk.now() + 0.25;
         } else if desk.now() > self.quiet_until {
@@ -150,7 +161,8 @@ impl TruckVoice {
         }
         self.velocity = v;
         self.controls(desk, &s, out, throttle);
-        let hand = scene.handbrake && !scene.flying;
+        self.switches(desk, scene, out, level);
+        let hand = (scene.handbrake && !scene.flying) || scene.drive.parked;
         if hand && !self.held {
             desk.once(Name::Handbrake, out, Hit::new(0.24, 1.));
         }
@@ -178,7 +190,7 @@ impl TruckVoice {
     }
 
     pub fn stop(self, desk: &mut Desk) {
-        for held in self.loops.into_iter().chain([self.engine, self.whistle, self.whine, self.horn]).flatten() {
+        for held in self.loops.into_iter().chain([self.engine, self.whistle, self.whine, self.horn, self.starter]).flatten() {
             desk.stop(held, 0.12);
         }
         if let Some(spot) = self.spot {
@@ -188,7 +200,7 @@ impl TruckVoice {
 
     /// Tyres on whatever is under them, and air over the roof.
     #[allow(clippy::too_many_arguments)]
-    fn roll(&mut self, desk: &mut Desk, scene: &Scene, s: &TruckState, out: Strip, pace: f32, speed: f32, level: f32) {
+    fn roll(&mut self, desk: &mut Desk, scene: &Scene, s: &TruckState, out: Strip, pace: f32, speed: f32, level: f32, pull: f32) {
         let mut ground = Ground::default();
         let (mut slide, mut scrub, mut quick) = (0., 0., 0.);
         for (i, wheel) in scene.drive.truck().wheels.iter().enumerate() {
@@ -205,7 +217,8 @@ impl TruckVoice {
         self.slide += (slide - self.slide) * damp(14., scene.dt);
         self.shake += ((quick / 4.).sqrt() - self.shake) * damp(9., scene.dt);
         let (s, shake) = (self.slide, self.shake);
-        let loose = ground.gravel + ground.rock * 0.35;
+        // Even a muddy road has stones in it.
+        let loose = ground.gravel + ground.rock * 0.35 + ground.mud * 0.22;
         let spun = clamp01((s - 0.4) / 6.);
         let hard = ground.tarmac + ground.rock * 0.6;
         // Wind and rattles are for those on board.
@@ -216,12 +229,15 @@ impl TruckVoice {
             ((ground.tarmac + ground.rock * 0.7) * clamp01(pace / 23.).powf(1.2) * 0.58, 0.74 + 0.016 * pace),
             ((hard + loose * 0.1) * clamp01(pace / 17.) * 0.3, (pace / TREAD_SPEED as f32).clamp(0.08, 2.6)),
             (ground.grass * (clamp01(pace / 11.) * 0.5 + spun * 0.3), 0.7 + 0.022 * (pace + s * 0.5)),
-            (ground.mud * (clamp01(pace / 4.) * 0.5 + spun * 0.6), 0.66 + 0.035 * (pace + s * 0.7).min(18.)),
+            // Only a wheel that digs itself in is heard to squelch.
+            (ground.mud * clamp01((s - 1.8) / 7.) * 0.13, 0.6 + 0.012 * s.min(12.)),
             (ground.water * (clamp01(pace / 5.) * 0.75 + spun * 0.3), 0.72 + 0.026 * pace),
             (ground.tarmac * clamp01(pace / 3.5 + s / 6.) * clamp01(scrub * 1.7) * 0.42, 0.88 + 0.12 * clamp01(pace / 20.) + 0.08 * clamp01(scrub)),
             (aboard * ground.gravel * clamp01((pace - 4.) / 14. + spun * 0.8) * 0.55, 0.85 + 0.012 * pace),
             (aboard * clamp01(pace / 27.).powf(1.9) * 0.85, 0.7 + 0.018 * pace),
             (aboard * clamp01((shake - 0.09) / 1.1).powf(0.85) * 0.62, 0.9 + 0.12 * clamp01(shake)),
+            (ground.mud * (clamp01(pace / 7.).powf(0.8) * 0.62 + spun * 0.3), 0.74 + 0.02 * (pace + s * 0.4).min(20.)),
+            (0.34 * pull, 0.75 + 0.7 * pull),
         ];
         for (held, (gain, rate)) in self.loops.iter_mut().zip(wanted) {
             if let Some(held) = held {
@@ -273,6 +289,60 @@ impl TruckVoice {
             }
             self.quiet_until = now + 0.1;
         }
+    }
+
+    /// Starts and stops the engine for the ears. Returns how fast it turns, how much of it is heard, and the push that it
+    /// gives itself as it catches.
+    fn turn_over(&mut self, desk: &mut Desk, scene: &Scene, rpm: f32, out: Strip, level: f32) -> (f32, f32, f32) {
+        let cabin = &scene.drive.cabin;
+        let (now, t) = (cabin.engine, cabin.since);
+        let was = self.engine_was.replace(now);
+        if was.is_some_and(|was| was != now) {
+            match now {
+                Engine::Cranking => self.starter = desk.once_held(Name::Starter, out, Hit::new(0.44 * level, 1.)),
+                Engine::Running => self.starter = None,
+                Engine::Off => {
+                    match self.starter.take() {
+                        Some(starter) => desk.stop(starter, 0.1),
+                        None => desk.once(Name::EngineStop, out, Hit::new(0.6 * level, 1.).after(RUN_DOWN * 0.45)),
+                    }
+                    self.next_tick = desk.now() + 5.;
+                }
+            }
+        }
+        match now {
+            Engine::Running => {
+                // It coughs into life, races for a moment and settles.
+                let (up, over) = (1. - (-t * 13.).exp(), (-t * 3.1).exp());
+                self.turned = 380. + (rpm - 380.) * up + 1050. * up * over;
+                (self.turned, clamp01(t / 0.05 + 0.2), if t < 2. { 0.75 * over } else { 0. })
+            }
+            Engine::Cranking => (400., 0., 0.),
+            Engine::Off => {
+                let heat = cabin.heat;
+                if heat > 0.04 && desk.now() > self.next_tick {
+                    self.next_tick = desk.now() + f64::from(desk.between(0.5, 2.2) * (1. + 4. * (1. - heat)));
+                    let (sound, gain, rate) = (desk.take(Name::Cooling), desk.between(0.04, 0.11), desk.between(0.85, 1.15));
+                    desk.once(sound, out, Hit::new(gain * level, rate));
+                }
+                let left = clamp01(1. - t / RUN_DOWN);
+                (self.turned * (0.35 + 0.65 * left), left.powf(0.8), 0.)
+            }
+        }
+    }
+
+    /// Switches on the dashboard, and the relay of the indicators behind it.
+    fn switches(&mut self, desk: &mut Desk, scene: &Scene, out: Strip, level: f32) {
+        let cabin = &scene.drive.cabin;
+        if self.clicks.replace(cabin.clicks).is_some_and(|before| before != cabin.clicks) {
+            let rate = desk.between(0.94, 1.06);
+            desk.once(Name::Switch, out, Hit::new(0.2 * level, rate));
+        }
+        let lit = cabin.lit();
+        if lit != self.blinked {
+            desk.once(Name::Relay.take(u16::from(!lit)), out, Hit::new(0.15 * level, 1.));
+        }
+        self.blinked = lit;
     }
 
     /// Clunks that follow from what the driver and the gearbox do.

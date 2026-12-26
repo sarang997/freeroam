@@ -5,9 +5,9 @@ use crate::fly::{Fly, Wish};
 use crate::input::Input;
 use crate::light::{Eye, Lighting, Nightly};
 use crate::sound::Scene;
-use glam::{DVec2, DVec3, Vec3};
-use sim::Gaze;
-use render::air::{AirLayer, SprayWheel, WheelSpray};
+use glam::{DVec2, DVec3, Quat, Vec3};
+use sim::{ControlInput, Gaze};
+use render::air::{AirLayer, Puff, SprayWheel, WheelSpray};
 use render::ground::{FarMap, GroundLayer, Study};
 use render::land::LandLayer;
 use render::town::TownLayer;
@@ -174,6 +174,9 @@ pub struct Stage {
     /// Time of the last picture.
     drawn: f64,
     dirt: f32,
+    /// What the hands did last, and whether they want to go somewhere.
+    hands: ControlInput,
+    pedal: bool,
 }
 
 /// Where a place is that has a name.
@@ -203,7 +206,7 @@ impl Stage {
         }
         let distant = DistantLayer::new(&renderer.core, land.clone());
         let shader = Shader::new(ground.map.clone(), land.clone());
-        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, lighting: Lighting::default(), nightly: Nightly::default(), pupil: Eye::default(), seen_from: (DVec3::ZERO, hour), deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, chosen: 0, moved: 0, ground, things, town, truck, traffic, distant, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25 };
+        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, lighting: Lighting::default(), nightly: Nightly::default(), pupil: Eye::default(), seen_from: (DVec3::ZERO, hour), deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, chosen: 0, moved: 0, ground, things, town, truck, traffic, distant, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25, hands: ControlInput { throttle: 0., brake: 0., steer: 0., handbrake: false, low_range: false }, pedal: false };
         stage.drive.open_road(hour);
         stage.settle();
         Ok(stage)
@@ -282,6 +285,7 @@ impl Stage {
             recovered |= recover;
             (input.sample(), recover)
         });
+        (self.hands, self.pedal) = (input.sample(), input.pedal());
         self.follow(dt, recovered);
     }
 
@@ -289,6 +293,7 @@ impl Stage {
     pub fn follow_road(&mut self, pilot: &mut Pilot) {
         let c = pilot.steer(&self.drive);
         self.drive.advance(1. / 60., || (c, false));
+        (self.hands, self.pedal) = (c, false);
         self.follow(1. / 60., false);
     }
 
@@ -301,6 +306,13 @@ impl Stage {
         } else {
             self.camera.update(at, turn, self.drive.speed(), dt as f32, &self.drive);
         }
+        let nose = turn * Vec3::Z;
+        let started = self.drive.cabin.running();
+        self.drive.cabin.update(dt as f32, by_lamplight(self.hour), nose.x.atan2(nose.z), self.hands.steer as f32, self.pedal);
+        if self.drive.cabin.running() && !started {
+            self.cough(at, turn);
+        }
+        self.camera.resting = self.drive.parked;
         let truck = self.drive.truck();
         let spun = std::array::from_fn::<_, 4, _>(|i| {
             let w = &truck.wheels[i];
@@ -309,7 +321,29 @@ impl Stage {
         let raised = self.dust.spray(&mut self.spray, &spun, self.drive.velocity(), dt as f32);
         self.dirt = (self.dirt + raised * 0.004 * dt as f32).min(0.8);
         let (braking, reversing) = self.drive.braking();
-        self.truck.pose = Some(Pose { at, turn, wheels, places: wheel_places(), braking, reversing, dust: self.dirt, paint: paint_of(self.chosen) });
+        let cabin = &self.drive.cabin;
+        // Only the pedal lights the stop lamps, and only a running engine is in reverse.
+        let braking = braking && (self.hands.brake > 0. || !(self.hands.handbrake || self.drive.parked));
+        let turn = turn * Quat::from_rotation_z(cabin.rock());
+        let s = cabin.shining();
+        self.truck.pose = Some(Pose { at, turn, wheels, places: wheel_places(), braking, reversing: reversing && cabin.running(), low: s.low, high: s.high, amber: s.amber, dust: self.dirt, paint: paint_of(self.chosen) });
+    }
+
+    /// What an old diesel blows out of its exhaust as it starts.
+    fn cough(&mut self, at: DVec3, turn: Quat) {
+        let place = |v: Vec3| at + (turn * v).as_dvec3();
+        for k in 0..7 {
+            let k = k as f32;
+            self.dust.emit(Puff {
+                at: place(Vec3::new(0.62, -0.18, -2.05 - k * 0.05)),
+                velocity: turn * Vec3::new(0.15 * (k * 2.4).sin(), 0.25 + 0.05 * k, -1.7 + 0.2 * k),
+                life: 1.1 + 0.12 * k,
+                size: 0.42 + 0.05 * k,
+                gravity: 0.,
+                opacity: 0.15,
+                colour: Vec3::splat(0.1),
+            });
+        }
     }
 
     /// Changes the truck, wherever it stands.
@@ -533,7 +567,7 @@ impl Stage {
             freeze: sky.snow / world::REAL_HEIGHT as f32,
             ..Air::default()
         };
-        let night = !(6.4..18.2).contains(&self.hour);
+        let shining = self.drive.cabin.shining();
         let day = sun_at(self.hour).y;
         let jumped = eye.distance(self.seen_from.0) > 60. || (self.hour - self.seen_from.1).abs() > 0.25;
         self.seen_from = (eye, self.hour);
@@ -548,7 +582,13 @@ impl Stage {
             dt: dt as f32,
             hour: self.hour,
             air,
-            headlamps: night.then(|| Headlamps { at: at + (turn * Vec3::new(0., 0.45, 2.05)).as_dvec3(), toward: turn * Vec3::new(0., -0.05, 1.).normalize(), power: 1. }),
+            headlamps: (shining.low > 0.004).then(|| Headlamps {
+                at: at + (turn * Vec3::new(0., 0.45, 2.05)).as_dvec3(),
+                toward: turn * Vec3::new(0., -0.05, 1.).normalize(),
+                // By day the sun outshines them.
+                power: shining.low * (1.15 - day * 4.).clamp(0.12, 1.),
+                high: shining.high,
+            }),
             exposure: 1.32 * light.exposure.exp2() * if light.adapts { gain } else { 1. },
             ambient: light.ambient,
             night: self.night(eye),
@@ -571,6 +611,11 @@ impl Stage {
         layers.push(&mut self.dust);
         self.renderer.render(&state, &mut layers, target, size);
     }
+}
+
+/// Whether everybody drives with their lamps on.
+fn by_lamplight(hour: f32) -> bool {
+    !(6.4..18.2).contains(&hour)
 }
 
 /// The road between two places, from where the truck stands.

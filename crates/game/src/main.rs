@@ -1,4 +1,5 @@
 //! Switchback: a drive through Himachal. `switchback` opens the window, `switchback tour` drives by itself and measures.
+mod cabin;
 mod camera;
 mod choices;
 mod drive;
@@ -39,6 +40,9 @@ fn main() -> anyhow::Result<()> {
     }
     if args.first().is_some_and(|a| a == "panels") {
         return tour::panels(&from, &to, hour);
+    }
+    if args.first().is_some_and(|a| a == "lamps") {
+        return tour::lamps(&text("--folder", "out/lamps/now"), &text("--only", ""));
     }
     if args.first().is_some_and(|a| a == "looks") {
         return tour::looks(&text("--folder", "out/looks/now"), &text("--only", ""));

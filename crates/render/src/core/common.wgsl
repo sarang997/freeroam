@@ -23,7 +23,7 @@ struct Frame {
     shade_of: vec4f,     // metres across each, phase between now and later, -
     focus: vec4f,        // the player, number of lamps
     lamp_at: vec4f,      // headlamps, power
-    lamp_to: vec4f,
+    lamp_to: vec4f,      // direction, high beam
     grid: vec4f,         // corner of the lamp grid, metres per square, squares a side
     size: vec4f,         // picture, and one over it
     around: vec4f,       // light from the hills where they hide the sky, light from windows
@@ -262,7 +262,13 @@ fn headlamps(rel: vec3f, normal: vec3f) -> vec3f {
     let rise = (v.y - ahead * f.lamp_to.y) / max(ahead, 0.3);
     let spread = exp(-4.2 * side * side) * (smoothstep(0.1, -0.035, rise) * 0.94 + smoothstep(0.5, 0., rise) * 0.06) * smoothstep(0.4, 2.2, ahead);
     let met = max(-dot(normal, v / far), 0.) * 0.75 + 0.25;
-    return vec3f(1., 0.87, 0.68) * f.lamp_at.w * spread * met / (1. + far * far * 0.0042);
+    var light = vec3f(1., 0.87, 0.68) * spread / (1. + far * far * 0.0042);
+    if f.lamp_to.w > 0. {
+        // High beam: narrower, far longer, and with no edge above. The lamps on the roof are whiter.
+        let along = exp(-11. * side * side) * smoothstep(0.34, 0.02, rise) * smoothstep(1., 9., ahead);
+        light += vec3f(1., 0.93, 0.8) * f.lamp_to.w * along * 2.3 / (1. + far * far * 0.0005);
+    }
+    return light * f.lamp_at.w * met;
 }
 /// Everything that lamps add, with `f0` for the shine of wet and polished surfaces.
 fn lamplight(s: Surface, v: vec3f, f0: vec3f) -> vec3f {

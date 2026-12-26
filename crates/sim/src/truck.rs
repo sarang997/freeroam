@@ -172,6 +172,9 @@ pub struct Truck {
     pub body: RigidBodyHandle,
     pub wheels: [WheelState; 4],
     pub braking: bool,
+    /// Whether the engine turns. Without it the pedals only brake and the wheels roll freely. It is no part of the state
+    /// that is captured and restored.
+    pub running: bool,
     s: TruckState,
     corners: [Corner; 4],
 }
@@ -214,7 +217,7 @@ impl Truck {
             sink: 0.0,
             point: Vec3::ZERO,
         };
-        let mut truck = Self { id: id.to_owned(), body, wheels: [wheel; 4], braking: false, s: [0.0; TRUCK_STATE_SIZE], corners: [CORNER; 4] };
+        let mut truck = Self { id: id.to_owned(), body, wheels: [wheel; 4], braking: false, running: true, s: [0.0; TRUCK_STATE_SIZE], corners: [CORNER; 4] };
         truck.set_safe(spawn);
         truck.place_at(map, physics, spawn);
         truck
@@ -338,7 +341,11 @@ impl Truck {
 
         self.select_direction(&input, speed);
         let direction = self.current_gear();
-        let (throttle_pedal, brake_pedal) = if direction == 1 { (input.throttle, input.brake) } else { (input.brake, input.throttle) };
+        let (throttle_pedal, brake_pedal) = match direction {
+            _ if !self.running => (0.0, input.brake),
+            1 => (input.throttle, input.brake),
+            _ => (input.brake, input.throttle),
+        };
         let pedals = &TUNING.pedals;
         let (throttle_now, brake_now) = (self.at(x::THROTTLE), self.at(x::BRAKE));
         let throttle_rate = if throttle_pedal > throttle_now { pedals.throttle_rate } else { pedals.throttle_release };
@@ -375,11 +382,11 @@ impl Truck {
         self.shift(mean, speed);
         let low_range = self.is_low_range();
         let ratio = overall_ratio(self.gear_index(), direction, low_range);
-        let throttle = if self.braking { 0.0 } else { self.at(x::THROTTLE) };
+        let throttle = if self.braking || !self.running { 0.0 } else { self.at(x::THROTTLE) };
         // The converter lets go at a standstill off throttle, so gravity decides what happens on a slope.
         // High range lets go sooner, or idle creep would never let the truck stop. Low range holds on for engine braking.
         let idle = throttle == 0.0 && speed.abs() < if low_range { 1.2 } else { 2.6 };
-        let coupling = if idle || input.handbrake {
+        let coupling = if idle || input.handbrake || !self.running {
             0.0
         } else if self.s[x::SHIFT_TIMER] > 0.0 {
             0.35
@@ -677,7 +684,7 @@ impl Truck {
             direction
         };
         let s = &mut self.s;
-        if wanted == direction || input.handbrake {
+        if wanted == direction || input.handbrake || !self.running {
             s[x::DIRECTION_TIMER] = 0.0;
             return;
         }

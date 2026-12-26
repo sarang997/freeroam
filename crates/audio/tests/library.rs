@@ -2,7 +2,7 @@
 
 mod common;
 
-use audio::bank::{all, EngineName, Name, SoundId, COUNT, ENGINES};
+use audio::bank::{all, EngineName, Name, SoundId, ENGINES};
 use audio::dsp::{peak, rms};
 use audio::strikes;
 use common::{octaves, sounds};
@@ -42,9 +42,13 @@ fn compare(name: &str, samples: &[f32], rate: u32, wanted: &Channel) -> f64 {
 #[test]
 fn every_sound_is_the_one_that_the_original_makes() {
     let golden = golden();
-    assert_eq!(golden.len(), COUNT + 2, "all of them, and two echoes");
+    // The player's own engine has a voice of its own, and some sounds are new.
+    let ours = |name: &str| name.starts_with("truck.");
+    let new = sounds().keys().filter(|name| !golden.iter().any(|g| g.name == **name)).filter(|name| !ours(name)).count();
+    let coasting = ENGINES[1..].iter().map(|e| e.spec().speeds.len()).sum::<usize>();
+    assert_eq!(new, 12 + coasting, "twelve takes of new sounds, and engines that coast");
     let mut worst = (0.0, String::new());
-    for wanted in &golden {
+    for wanted in golden.iter().filter(|g| !ours(&g.name)) {
         let off = if wanted.name.ends_with("Echo") {
             let ears = if wanted.name == "tunnelEcho" { strikes::tunnel_echo(22050.0) } else { strikes::valley_echo(22050.0) };
             assert_eq!(ears[0].len(), wanted.length);
@@ -228,4 +232,26 @@ fn every_loop_of_one_engine_is_the_same_number_of_cycles_long() {
         let cycles = sound.samples.len() as f64 / f64::from(sound.rate) * (sound.rpm.unwrap() / 120.0);
         assert!((cycles - engine.spec().cycles as f64).abs() < 1e-6);
     }
+}
+
+/// Notes that rise as they fade, which is what a bubble does and what makes a sound wet.
+#[test]
+fn a_muddy_road_is_dull_and_does_not_sound_like_water() {
+    let at = |name: &str| {
+        let (_, s) = &sounds()[name];
+        octaves(&s.samples, f64::from(s.rate))
+    };
+    let (mud, brook) = (at("softEarth"), at("creek"));
+    // Water lives between 350 Hz and 1.4 kHz, earth below that.
+    let power = |bands: &[f64]| bands.iter().map(|v| 10f64.powf(v / 10.0)).sum::<f64>();
+    println!("[measured] share above 350 Hz: mud {:.3}, brook {:.3}, the old mud {:.3}", power(&mud[4..]), power(&brook[4..]), power(&at("mudSquelch")[4..]));
+    assert!(power(&mud[4..]) < 0.25 && power(&brook[4..]) > 0.75);
+}
+
+#[test]
+fn the_starter_ends_when_the_engine_has_caught() {
+    let (_, s) = &sounds()["starter"];
+    let part = |a: f64, b: f64| rms(&s.samples[(a * f64::from(s.rate)) as usize..(b * f64::from(s.rate)) as usize]);
+    let turning = part(0.2, audio::cabin::CRANKING);
+    assert!(turning > 0.05 && part(audio::cabin::CRANKING + 0.25, audio::cabin::CRANKING + 0.4) < turning * 0.2);
 }

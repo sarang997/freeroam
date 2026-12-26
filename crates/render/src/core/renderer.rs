@@ -70,6 +70,8 @@ pub struct Headlamps {
     pub at: DVec3,
     pub toward: Vec3,
     pub power: f32,
+    /// How far high beam is on, from 0 to 1.
+    pub high: f32,
 }
 
 /// Everything about the world that the core needs to know. Layers are told the rest by the game.
@@ -782,6 +784,7 @@ impl Renderer {
             at: eye,
             toward: Vec3::Z,
             power: 0.,
+            high: 0.,
         });
         let [width, height] = view.size.map(|v| v as f32);
         let frame = Frame {
@@ -834,7 +837,7 @@ impl Renderer {
             ),
             focus: view.rel(state.focus).extend(lamps as f32),
             lamp_at: view.rel(lamp.at).extend(lamp.power),
-            lamp_to: lamp.toward.normalize_or(Vec3::Z).extend(0.),
+            lamp_to: lamp.toward.normalize_or(Vec3::Z).extend(lamp.high),
             grid: Vec4::new(corner[0], corner[1], CELL, GRID as f32),
             size: Vec4::new(width, height, 1. / width, 1. / height),
             around: around.extend(((0.02 - light.sun.y) / 0.12).clamp(0., 1.) * 0.15),

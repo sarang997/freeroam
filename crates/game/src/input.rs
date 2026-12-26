@@ -16,6 +16,13 @@ pub enum Action {
     Range,
     Fullscreen,
     Picture,
+    /// The key in the dashboard, which starts and stops the engine.
+    Engine,
+    Headlamps,
+    HighBeam,
+    Left,
+    Right,
+    Hazard,
 }
 
 const RECOVER_TICKS: u32 = 120;
@@ -31,6 +38,12 @@ fn action_of(key: KeyCode) -> Option<Action> {
         KeyCode::KeyX => Action::Release,
         KeyCode::F11 => Action::Fullscreen,
         KeyCode::F12 => Action::Picture,
+        KeyCode::KeyE => Action::Engine,
+        KeyCode::KeyL => Action::Headlamps,
+        KeyCode::KeyK => Action::HighBeam,
+        KeyCode::Comma => Action::Left,
+        KeyCode::Period => Action::Right,
+        KeyCode::Slash => Action::Hazard,
         _ => return None,
     })
 }
@@ -122,6 +135,11 @@ impl Input {
         }
     }
 
+    /// Whether a pedal is pressed that would move the truck.
+    pub fn pedal(&self) -> bool {
+        !self.flying && self.on(KeyCode::KeyW, KeyCode::ArrowUp) > 0.
+    }
+
     pub fn horn(&self) -> bool {
         self.held.contains(&KeyCode::KeyT)
     }
@@ -180,6 +198,10 @@ mod tests {
         let (c, w) = (i.sample(), i.wish(0.1));
         assert!(c.throttle == 0. && c.handbrake && !i.used);
         assert_eq!(w.go, Vec3::new(0., -1., 1.));
+        // E climbs instead of stopping the engine.
+        assert_eq!(i.press(KeyCode::KeyE, false), None);
+        i.flying = false;
+        assert_eq!(i.press(KeyCode::KeyE, false), Some(Action::Engine));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 //! Atlas's panels over the picture: title, buttons, guide, map, light and air, and the frame inspector.
+use crate::cabin::{Cabin, Engine};
 use crate::choices::Choices;
 use crate::light::{self, Lighting, Nightly};
 use crate::stage::{Bookmark, Sky, Stage, TRUCKS};
@@ -81,6 +82,33 @@ fn small(label: &str) -> R {
 fn glass() -> e::Frame {
     e::Frame::new().fill(C::from_rgba_unmultiplied(14, 26, 31, 233)).inner_margin(13).corner_radius(10).stroke(e::Stroke::new(1., C::from_white_alpha(26)))
 }
+/// The small lamps of a dashboard: indicators, dipped and high beam. Dark ones keep their place.
+fn telltales(ui: &mut e::Ui, cabin: &Cabin) {
+    const SIZE: f32 = 18.;
+    let (area, _) = ui.allocate_exact_size(e::vec2(SIZE * 5.2, SIZE), e::Sense::hover());
+    let paint = ui.painter();
+    let shine = cabin.shining();
+    let unlit = C::from_rgb(58, 74, 79);
+    let mix = |to: C, k: f32| unlit.lerp_to_gamma(to, k.clamp(0., 1.));
+    let middle = |x: f32| e::pos2(area.left() + SIZE * x, area.center().y);
+    let green = C::from_rgb(84, 226, 120);
+    for (x, way, k) in [(0.5, -1., shine.amber[0]), (4.7, 1., shine.amber[1])] {
+        let c = middle(x);
+        let at = |a: f32, b: f32| c + e::vec2(a * way, b);
+        paint.add(e::Shape::convex_polygon(vec![at(7.5, 0.), at(0., -7.), at(0., 7.)], mix(green, k), e::Stroke::NONE));
+        paint.rect_filled(e::Rect::from_two_pos(at(0.5, -3.), at(-6., 3.)), 0., mix(green, k));
+    }
+    // Rays of dipped beam fall, those of high beam run level.
+    for (x, fall, k, colour) in [(1.95, 3.5, shine.low, green), (3.3, 0., shine.high, C::from_rgb(86, 158, 255))] {
+        let (c, colour) = (middle(x), mix(colour, k));
+        let bowl = (0..=10).map(|i| (i as f32 / 10. - 0.5) * std::f32::consts::PI).map(|a| c + e::vec2(1. + a.cos() * 7., a.sin() * 6.)).collect();
+        paint.add(e::Shape::convex_polygon(bowl, colour, e::Stroke::NONE));
+        for y in [-4.5, 0., 4.5] {
+            paint.line_segment([c + e::vec2(-1.5, y - fall * 0.3), c + e::vec2(-8.5, y + fall * 0.7)], e::Stroke::new(1.6, colour));
+        }
+    }
+}
+
 fn button(ui: &mut e::Ui, name: &str, on: bool) -> bool {
     let r = ui.add(e::Button::new(R::new(name).size(13.).color(if on { INK } else { TEXT })).fill(if on { GOLD } else { C::from_rgb(44, 63, 69) }).corner_radius(6.));
     // Lets a test press it by its name.
@@ -158,6 +186,8 @@ impl Panel {
             }
             KeyH => self.hidden = !self.hidden,
             KeyM => (self.map, self.hidden) = (!self.map, false),
+            // While driving, L is the switch of the headlamps.
+            KeyL if stage.fly.is_none() => return false,
             KeyL | F2 => (self.light, self.hidden) = (!self.light, false),
             KeyI | F1 => (self.stats, self.hidden) = (!self.stats, false),
             KeyP => self.resolution = if self.resolution == Resolution::FullHd { Resolution::Standard } else { Resolution::FullHd },
@@ -268,6 +298,10 @@ impl Panel {
             }
         }
         self.say(ctx, info.dt);
+        // Somebody presses the pedal of a truck whose engine is off.
+        if stage.fly.is_none() && stage.drive.cabin.asked < 1.5 && stage.drive.cabin.engine == Engine::Off {
+            e::Area::new("asleep".into()).anchor(Align2::CENTER_BOTTOM, [0., -96.]).show(ctx, |ui| glass().show(ui, |ui| ui.label("The engine is off. Press E to start it.")));
+        }
         if self.hidden {
             return;
         }
@@ -317,7 +351,7 @@ impl Panel {
                     if button(ui, "Map   M", self.map) {
                         self.map = !self.map;
                     }
-                    if button(ui, "Light   L", self.light) {
+                    if button(ui, "Light   F2", self.light) {
                         self.light = !self.light;
                     }
                     if button(ui, if stage.fly.is_some() { "Truck   F" } else { "Fly   F" }, false) {
@@ -357,9 +391,24 @@ impl Panel {
                 g => g.to_string(),
             };
             ui.label(R::new(format!("{:>3.0} km/h", stage.drive.speed().abs() * 3.6)).color(MINT).monospace().size(17.));
-            ui.label(tag(&format!("GEAR {gear}{}", if info.low_range { "  LOW" } else { "" })));
+            let cabin = &stage.drive.cabin;
+            match cabin.engine {
+                Engine::Running => ui.label(tag(&format!("GEAR {gear}{}", if info.low_range { "  LOW" } else { "" }))),
+                Engine::Cranking => ui.label(tag("STARTING")),
+                Engine::Off => ui.label(tag("ENGINE OFF")),
+            };
+            telltales(ui, cabin);
             ui.separator();
-            ui.label(small("WASD drive    Space handbrake    Z low range    R hold to recover    T horn    C camera    F fly"));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                if stage.drive.parked {
+                    ui.label(small("E start the engine    Drag to look around    Scroll nearer or farther    F fly out and explore"));
+                    ui.label(small("L headlamps    K high beam    /  hazard lamps    C camera    [  ]  time of day"));
+                    return;
+                }
+                ui.label(small("WASD drive    Space handbrake    Z low range    R hold to recover    T horn    C camera    F fly"));
+                ui.label(small("E engine off    L headlamps    K high beam    <  >  indicators    /  hazard lamps"));
+            });
         }
         ui.separator();
         ui.label(small("H hide"));

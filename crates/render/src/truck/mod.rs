@@ -1,5 +1,5 @@
 //! The player's 4x4 as it was modelled. Wheels, hubs, axles and springs follow the suspension of the simulation.
-use crate::core::{array_texture, pool, Core, Kind, Lamps, Layer, Mips, Paint, Shape, View, VERTEX};
+use crate::core::{array_texture, pool, Core, Kind, Lamp, Lamps, Layer, Mips, Paint, Shape, View, VERTEX};
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, EulerRot, Mat4, Quat, Vec3, Vec4};
 use wgpu as w;
@@ -16,6 +16,10 @@ pub struct Pose {
     pub places: [[f32; 2]; 4],
     pub braking: bool,
     pub reversing: bool,
+    /// Headlamps, high beam with the lamps on the roof, and the indicators on the left and right. All from 0 to 1.
+    pub low: f32,
+    pub high: f32,
+    pub amber: [f32; 2],
     /// 0 to 1.
     pub dust: f32,
     pub paint: Vec3,
@@ -30,7 +34,10 @@ const SPRING_TOP: f32 = 0.28;
 struct Truck {
     parts: [Mat4; PARTS],
     paint: Vec4,
+    /// Headlamps, stop lamps, reversing lamps, and the lamps on the roof.
     lamps: Vec4,
+    /// Indicators on the left and right.
+    amber: Vec4,
 }
 
 pub struct TruckLayer {
@@ -90,6 +97,25 @@ impl TruckLayer {
         })
     }
 
+    /// What its small lamps throw on the road after dark.
+    fn shine(&self, p: &Pose, night: f32, lamps: &mut Lamps) {
+        if night < 0.05 {
+            return;
+        }
+        let mut push = |x: f32, y: f32, z: f32, colour: Vec3, reach: f32| lamps.push(Lamp { at: p.at + (p.turn * Vec3::new(x, y, z)).as_dvec3(), colour: colour * night, reach, toward: Vec3::ZERO, edge: 0. });
+        for (side, lit) in [(1., p.amber[0]), (-1., p.amber[1])] {
+            if lit > 0.02 {
+                for z in [2.25, -2.3] {
+                    push(side * 0.95, 0.35, z, Vec3::new(1., 0.36, 0.03) * lit * 0.8, 5.);
+                }
+            }
+        }
+        let red = if p.braking { 1. } else { p.low * 0.05 };
+        if red > 0.02 {
+            push(0., 0.4, -3.1, Vec3::new(1.3, 0.05, 0.02) * red, 6.);
+        }
+    }
+
     fn paint(&self, pass: &mut w::RenderPass, pipeline: &w::RenderPipeline, list: &[(usize, std::ops::Range<u32>)]) {
         if self.pose.is_none() {
             return;
@@ -138,13 +164,22 @@ fn parts_of(p: &Pose) -> [Mat4; PARTS] {
 }
 
 impl Layer for TruckLayer {
-    fn prepare(&mut self, core: &Core, view: &View, _: &mut Lamps) {
+    fn prepare(&mut self, core: &Core, view: &View, lamps: &mut Lamps) {
         let Some(p) = &self.pose else { return };
         let body = Mat4::from_rotation_translation(p.turn, view.rel(p.at));
+        // Lenses catch some daylight.
+        let glass = 0.002 + 0.118 * (1. - view.night);
+        self.shine(p, view.night, lamps);
         let truck = Truck {
             parts: parts_of(p).map(|m| body * m),
             paint: p.paint.extend(p.dust),
-            lamps: Vec4::new(0.5 + view.night * 5., if p.braking { 3.5 } else { 0.12 + view.night }, if p.reversing { 2. } else { 0.02 }, 0.12),
+            lamps: Vec4::new(
+                glass * 4. + p.low * (2. + view.night * 3.5),
+                if p.braking { 3.5 } else { glass + p.low * (0.15 + view.night * 0.85) },
+                if p.reversing { 2. } else { 0.02 },
+                glass * 4. + p.high * (2.5 + view.night * 4.),
+            ),
+            amber: Vec4::new(glass + p.amber[0] * 4.2, glass + p.amber[1] * 4.2, 0., 0.),
         };
         core.queue.write_buffer(&self.data, 0, bytemuck::bytes_of(&truck));
     }
@@ -168,7 +203,7 @@ mod tests {
 
     fn pose(wheels: [[f32; 3]; 4]) -> Pose {
         let places = [[0.81, 1.3], [-0.81, 1.3], [0.81, -1.3], [-0.81, -1.3]];
-        Pose { at: DVec3::ZERO, turn: Quat::IDENTITY, wheels, places, braking: false, reversing: false, dust: 0., paint: Vec3::ONE }
+        Pose { at: DVec3::ZERO, turn: Quat::IDENTITY, wheels, places, braking: false, reversing: false, low: 0., high: 0., amber: [0.; 2], dust: 0., paint: Vec3::ONE }
     }
 
     #[test]

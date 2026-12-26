@@ -1,7 +1,7 @@
 //! Every sound in the game, and how to make it. Nothing is loaded: the player's own machine works them out at the start.
 
 use super::engines::{bake_engine, EngineSpec, BIKE_ENGINE, CAR_ENGINE, JEEP_ENGINE, LORRY_ENGINE, TRUCK_ENGINE};
-use super::{animals, journey_sounds as journey, strikes, textures, wildlife};
+use super::{animals, cabin, journey_sounds as journey, strikes, textures, wildlife};
 
 const FULL: u32 = 44100;
 const MOST: u32 = 32000;
@@ -129,6 +129,15 @@ bank! {
     Whistle "whistle" 2 once HALF journey::whistle;
     Metro "metro" 1 round HALF |rate, _| journey::metro(rate);
     Fire "fire" 1 round HALF |rate, _| journey::fire(rate);
+    // Not in the original.
+    SoftEarth "softEarth" 1 round HALF |rate, _| cabin::soft_earth(rate);
+    Intake "intake" 1 round HALF |rate, _| cabin::intake(rate);
+    Starter "starter" 1 once MOST |rate, _| cabin::starter(rate);
+    EngineStop "engineStop" 1 once HALF |rate, _| cabin::engine_stop(rate);
+    Cooling "cooling" 3 once MOST cabin::cooling;
+    Relay "relay" 2 once MOST cabin::relay;
+    Switch "switch" 1 once MOST |rate, _| cabin::switch(rate);
+    PassBy "passBy" 2 once HALF cabin::pass_by;
 }
 const SPEECH: u32 = 16000;
 
@@ -199,11 +208,11 @@ impl EngineName {
         }
     }
 
-    /// How hard each engine is recorded working. The player's own has two sets to blend between.
+    /// How hard each engine is recorded working. There are two sets to blend between: coasting, and pulling.
     pub const fn loads(self) -> &'static [f64] {
         match self {
             Self::Truck => &[0.0, 1.0],
-            _ => &[0.6],
+            _ => &[0.0, 0.6],
         }
     }
 

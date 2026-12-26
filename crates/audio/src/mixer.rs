@@ -19,10 +19,12 @@ const SPEED_OF_SOUND: f32 = 340.0;
 pub const EASE: f32 = 0.035;
 /// Nature is quiet next to an engine, so it gets a little help.
 const NATURE: f32 = 1.9;
+/// And as much more once the truck stands with its engine off.
+const CALM: f32 = 0.7;
 const MASTER: f32 = 1.12;
 /// Above this a low-pass takes nothing away that matters.
 const OPEN: f32 = 18500.0;
-const VOICES: usize = 56;
+const VOICES: usize = 80;
 const STRIPS: usize = 28;
 /// Loops of the engine that has the most.
 const LAYERS: usize = 16;
@@ -73,6 +75,8 @@ struct Place {
 enum Wish {
     Volume(f32, f32),
     Inside(f32),
+    /// How far the game has gone quiet for the country to be heard, from 0 to 1.
+    Calm(f32),
     Shelf(f32),
     Open(u8, Bus, Place),
     Move(u8, Place),
@@ -143,6 +147,8 @@ pub struct Mixer {
     /// What the world and nature lose when the listener is in a tunnel.
     outside: [Lowpass<2>; 2],
     nature: Param,
+    inside: f32,
+    calm: f32,
     own_echo: Param,
     volume: Param,
     awake: Param,
@@ -185,7 +191,7 @@ impl Mixer {
             voices: [Voice::NONE; VOICES], strips, blocks: vec![SILENCE; STRIPS], heard: [false; STRIPS],
             shelf: Shelf::new(1100.0, r), rooms, limiter: Limiter::new(r),
             outside: [Lowpass::new(20000.0, 0.3, r); 2],
-            nature: Param::level(NATURE), own_echo: Param::level(0.16), volume: Param::new(0.0, 1e-4), awake: Param::new(0.0, 1e-4),
+            nature: Param::level(NATURE), inside: 0.0, calm: 0.0, own_echo: Param::level(0.16), volume: Param::new(0.0, 1e-4), awake: Param::new(0.0, 1e-4),
             alone: f32::MAX, out: [SILENCE; 2], left: 0,
         };
         for (k, (pan, bus)) in [(0.0, Bus::Own), (0.0, Bus::Own), (-0.75, Bus::Nature), (0.75, Bus::Nature)].into_iter().enumerate() {
@@ -218,7 +224,12 @@ impl Mixer {
                 self.own_echo.ease(0.16 + 0.5 * inside, time);
                 self.outside[0].frequency.ease(20000.0 * 0.16f32.powf(inside), time);
                 self.outside[1].frequency.ease(20000.0 * 0.03f32.powf(inside), time);
-                self.nature.ease(NATURE * (1.0 - 0.75 * inside), time);
+                self.inside = inside;
+                self.nature.ease(NATURE * (1.0 - 0.75 * inside) * (1.0 + CALM * self.calm), time);
+            }
+            Wish::Calm(calm) => {
+                self.calm = calm;
+                self.nature.ease(NATURE * (1.0 - 0.75 * self.inside) * (1.0 + CALM * calm), 0.3 * rate);
             }
             Wish::Shelf(to) => self.shelf.gain.ease(to, 0.08 * rate),
             Wish::Open(k, bus, place) => self.open(k as usize, bus, place),
@@ -574,6 +585,7 @@ pub struct Desk {
     forward: Vec3,
     drift: Vec3,
     inside: f32,
+    calm: f32,
     volume: f32,
     luck: u64,
 }
@@ -587,7 +599,7 @@ pub fn desk(library: Arc<Library>, rate: u32) -> (Desk, Mixer) {
     strips[..FIXED].fill(u64::MAX);
     let desk = Desk {
         wishes: writer, library, clock, rate: rate.into(), voices: [0; VOICES], strips,
-        eye: DVec3::ZERO, right: Vec3::NEG_X, forward: Vec3::Z, drift: Vec3::ZERO, inside: 0.0, volume: -1.0, luck: 0x9e37_79b9_7f4a_7c15,
+        eye: DVec3::ZERO, right: Vec3::NEG_X, forward: Vec3::Z, drift: Vec3::ZERO, inside: 0.0, calm: 0.0, volume: -1.0, luck: 0x9e37_79b9_7f4a_7c15,
     };
     (desk, mixer)
 }
@@ -651,6 +663,14 @@ impl Desk {
         if (inside - self.inside).abs() > 0.004 {
             self.inside = inside;
             self.wishes.push(Wish::Inside(inside));
+        }
+    }
+
+    /// From 0 to 1: how far the country is to come forward, because nothing else is going on.
+    pub fn calm(&mut self, calm: f32) {
+        if (calm - self.calm).abs() > 0.01 || (calm != self.calm && (calm == 0.0 || calm == 1.0)) {
+            self.calm = calm;
+            self.wishes.push(Wish::Calm(calm));
         }
     }
 
@@ -757,6 +777,13 @@ impl Desk {
         let sound = sound.into();
         let until = self.after(self.lasts(sound, hit));
         self.start(strip, Source::Once(sound), hit, until);
+    }
+
+    /// Plays a sound once that may be cut short. It must not be stopped any more once it has ended by itself.
+    pub fn once_held(&mut self, sound: impl Into<SoundId>, strip: Strip, hit: Hit) -> Option<Held> {
+        let sound = sound.into();
+        let until = self.after(self.lasts(sound, hit));
+        self.start(strip, Source::Once(sound), hit, until)
     }
 
     fn lasts(&self, sound: SoundId, hit: Hit) -> f32 {

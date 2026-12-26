@@ -3,6 +3,7 @@
 #![allow(clippy::approx_constant, clippy::type_complexity, clippy::too_many_arguments, clippy::needless_range_loop, clippy::comparison_chain)]
 pub mod animals;
 pub mod bank;
+pub mod cabin;
 pub mod dsp;
 pub mod engines;
 mod filters;

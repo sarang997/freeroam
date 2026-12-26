@@ -26,10 +26,11 @@ pub struct EngineSpec {
     pub lope: f64,
 }
 
-/// A turbo-diesel that has seen some mountains.
+/// A turbo-diesel that has seen some mountains. It is heard for hours on end, so unlike the original's it hammers less and
+/// hums more, and its loops are long enough that nobody hears them come round.
 pub const TRUCK_ENGINE: EngineSpec = EngineSpec {
-    cylinders: 4, speeds: &[720.0, 1000.0, 1400.0, 1900.0, 2600.0, 3500.0, 4500.0], cycles: 30, pipe: 33.0, ringing: 0.5, silencer: 620.0,
-    pulse: 1.0, rasp: 0.5, knock: 1.0, block: 1.0, breath: 0.5, lope: 0.12,
+    cylinders: 4, speeds: &[720.0, 1000.0, 1400.0, 1900.0, 2600.0, 3500.0, 4500.0], cycles: 48, pipe: 33.0, ringing: 0.56, silencer: 540.0,
+    pulse: 1.12, rasp: 0.34, knock: 0.42, block: 0.86, breath: 0.6, lope: 0.1,
 };
 pub const LORRY_ENGINE: EngineSpec = EngineSpec {
     cylinders: 6, speeds: &[560.0, 950.0, 1500.0, 2200.0], cycles: 20, pipe: 24.0, ringing: 0.55, silencer: 480.0,

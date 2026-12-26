@@ -85,6 +85,7 @@ impl Band {
         }
         self.inside += (f32::from(self.tunnel) - self.inside) * damp(4., scene.dt);
         desk.inside(if self.inside < 0.004 { 0. } else { self.inside });
+        desk.calm(scene.drive.cabin.calm);
         if let Some(voice) = self.truck.get_or_insert_with(|| TruckVoice::new(desk)).update(desk, scene) {
             // The free camera left the truck, or came back to it.
             voice.stop(desk);

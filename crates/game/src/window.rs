@@ -189,6 +189,7 @@ impl App {
             return;
         }
         match self.input.press(key, repeat) {
+            Some(action) if shown.stage.drive.cabin.work(action) => {}
             Some(Action::Camera) if !self.input.flying => shown.stage.camera.cycle(),
             Some(Action::Fly) => {
                 self.input.clear();

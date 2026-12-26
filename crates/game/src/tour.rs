@@ -1,6 +1,6 @@
 //! Drives the road without a window, always in the same way, takes pictures and measures.
 use crate::fly::Wish;
-use crate::input::Input;
+use crate::input::{Action, Input};
 use crate::stage::{pilot, Stage};
 use render::{Capture, Gpu, PassTimes, Settings, CAPTURE, PASSES};
 use std::path::Path;
@@ -370,6 +370,58 @@ fn views(list: &[(&str, &str, f32, f32, f32)], folder: &str, only: &str, time: b
     Ok(())
 }
 
+/// Pictures of the truck's lamps and of what the dashboard says about them: name, place, hour, radians that the camera
+/// is swung round the truck, and the switches that are worked.
+const LAMPS: [(&str, &str, f32, f32, &[Action]); 11] = [
+    ("low", "Marhi", 21., 0., &[]),
+    ("high", "Marhi", 21., 0., &[Action::HighBeam]),
+    ("off", "Marhi", 21., 0., &[Action::Headlamps]),
+    ("low_front", "Marhi", 21., 2.6, &[]),
+    ("high_front", "Marhi", 21., 2.6, &[Action::HighBeam]),
+    ("left", "Kullu", 21., 0.5, &[Action::Left]),
+    ("right_front", "Kullu", 19., 2.5, &[Action::Right]),
+    ("hazard_day", "Kullu", 15., 2.6, &[Action::Hazard, Action::Headlamps]),
+    ("plain_day", "Kullu", 15., 2.6, &[]),
+    ("parked", "Marhi", 17.6, 0.9, &[Action::Engine]),
+    ("parked_night", "Marhi", 21., 0.6, &[Action::Engine]),
+];
+
+pub fn lamps(folder: &str, only: &str) -> anyhow::Result<()> {
+    use crate::overlay::Overlay;
+    use crate::panel::Info;
+    std::fs::create_dir_all(folder)?;
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), "Marhi", "Manali", 21.)?;
+    let shot = Capture::new(&handle.device, [1440, 810]);
+    let mut overlay = Overlay::new(&handle, CAPTURE, &stage);
+    let mut input = Input::default();
+    input.press(winit::keyboard::KeyCode::Space, false);
+    for (name, place, hour, yaw, switches) in LAMPS.into_iter().filter(|l| only.split(',').any(|o| l.0.contains(o))) {
+        stage.hour = hour;
+        let (x, z) = crate::stage::place_of(&stage.drive.land, place).ok_or_else(|| anyhow::anyhow!("there is no place called {place}"))?;
+        anyhow::ensure!(stage.set_off(x, z), "no road to {place}");
+        stage.drive.flow = None;
+        stage.camera.turn(yaw, 0.);
+        let mut frame = |stage: &mut Stage| {
+            stage.advance(1. / 60., &mut input);
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440., 810.))), ..Default::default() };
+            overlay.frame(&handle, stage, raw, &shot.view, &Info { dt: 1. / 60., chip: &handle.name, size: shot.size, low_range: false });
+            handle.device.poll(wgpu::Maintain::Wait);
+        };
+        (0..30).for_each(|_| frame(&mut stage));
+        for &switch in switches {
+            anyhow::ensure!(stage.drive.cabin.work(switch), "{switch:?} is no switch");
+        }
+        (0..320).for_each(|_| frame(&mut stage));
+        while stage.drive.cabin.signal.is_some() && stage.drive.cabin.shining().amber.into_iter().fold(0., f32::max) < 0.95 {
+            frame(&mut stage);
+        }
+        shot.save(&handle, &Path::new(folder).join(format!("{name}.png")))?;
+    }
+    Ok(())
+}
+
 /// Presses the buttons of the panels by name, checks what they do, and takes a picture after each.
 pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
     use crate::overlay::Overlay;
@@ -406,7 +458,7 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
     use Do::{Key, Press, Type};
     let steps: [(&str, &[Do], u32); 21] = [
         ("drive", &[], 40),
-        ("light", &[Press("Light   L"), Press("Stats   I")], 60),
+        ("light", &[Press("Light   F2"), Press("Stats   I")], 60),
         ("picture", &[Press("Exposure"), Press("Ambient light"), Press("Contrast"), Press("Saturation"), Press("Warmth"), Press("Automatic eye")], 40),
         ("reset", &[Press("Reset picture")], 90),
         ("night", &[Press("Night"), Press("Stars"), Press("Milky Way"), Press("Moonlight"), Press("Moon phase"), Press("Night fog")], 90),

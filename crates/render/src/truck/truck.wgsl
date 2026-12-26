@@ -1,4 +1,4 @@
-struct Truck { parts: array<mat4x4f, 17>, paint: vec4f, lamps: vec4f }
+struct Truck { parts: array<mat4x4f, 17>, paint: vec4f, lamps: vec4f, amber: vec4f }
 @group(1) @binding(0) var<uniform> truck: Truck;
 @group(1) @binding(1) var occlusion: texture_2d_array<f32>;
 
@@ -48,7 +48,14 @@ struct Out {
     var s = surface(v.rel, normalize(v.normal), mix(clean, soil, film), mix(v.finish.x, 0.95, film));
     s.metal = select(v.finish.y * (1. - film), 0., lamp);
     s.open = shade;
-    if lamp { s.glow = base * truck.lamps[u32(v.finish.y) & 3u]; }
+    if lamp {
+        let which = u32(v.finish.y) & 3u;
+        var power = truck.lamps[which];
+        // The modelled lamps on the roof share the number of the headlamps, and the indicators that of each other.
+        if which == 0u && v.own.y > 1.1 { power = truck.lamps.w; }
+        if which == 3u { power = select(truck.amber.y, truck.amber.x, v.own.x > 0.); }
+        s.glow = base * power;
+    }
     if f.ground.x > 0. { s = soaked(s, f.ground.x, film); }
     var colour = lit(s);
     if v.kind == 1u {
