@@ -203,6 +203,7 @@ impl Panel {
             KeyR if stage.fly.is_some() => self.recall(stage),
             Digit0 => self.leave(|| stage.winter_ridge()),
             Digit9 => self.leave(|| stage.river()),
+            F6 => self.leave(|| stage.bus_stop()),
             KeyO | Home => self.leave(|| stage.overview()),
             _ => match PLACES.iter().position(|k| *k == key).and_then(|k| stage.spot(k)) {
                 Some(place) => self.leave(|| {

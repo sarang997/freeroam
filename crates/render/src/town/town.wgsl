@@ -115,7 +115,7 @@ fn paint_wall(v: Wall, cut: bool, whole: bool) -> vec4f {
             let q = fract(v.uv);
             inside = room(vec2f((q.x - 0.5) * 2.4, (0.55 - q.y) * 2.6), vec3f(dot(ray, right), ray.y, -dot(ray, n)), fract(v.look.y * 91.7));
         }
-        let hue = mix(vec3f(1., 0.55, 0.21), vec3f(1., 0.74, 0.46), fract(v.look.y * 47.3));
+        let hue = window_light(v.look.y);
         let strength = 0.5 + 0.9 * fract(v.look.y * 13.1);
         s.glow += hue * mix(inside * 1.7, vec3f(0.42) + texel.rgb * 2., drawn_ * 0.7) * glass * someone * strength * evening;
         // By day a little of the room is seen past the reflection.

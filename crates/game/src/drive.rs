@@ -73,6 +73,8 @@ impl Drive {
     /// Lets other vehicles onto the roads.
     pub fn open_road(&mut self, hour: f32) {
         let mut flow = RoadTraffic::new(self.land.clone(), &mut self.sim);
+        flow.varied_drivers = true;
+        flow.bus_service = (5.5..21.).contains(&hour);
         flow.bustle = bustle(hour.into(), self.now.at.y);
         self.flow = Some(flow);
         self.gather();
@@ -96,6 +98,7 @@ impl Drive {
         let Some(flow) = &mut self.flow else { return };
         flow.bustle = bustle(hour.into(), altitude);
         flow.grip = 1. - 0.45 * f64::from(slippery);
+        flow.bus_service = (5.5..21.).contains(&hour);
         flow.focus = focus;
         flow.gaze = Some(gaze);
         let (x, z) = focus.unwrap_or((self.now.at.x, self.now.at.z));
@@ -124,6 +127,8 @@ impl Drive {
             let mut car = Car {
                 here: v.here,
                 name: v.name as usize,
+                boarding: v.halt.filter(|h| h.arrived && v.name as usize == 0 && !loose)
+                    .map(|h| (v.road, (h.s / world::ROAD_STEP).round() as usize, v.dir)),
                 at,
                 turn,
                 speed: v.speed() as f32,
@@ -529,6 +534,36 @@ mod tests {
         }
         println!("ramming: {struck:?}, jolt {jolt:.2} m/s in a tick, pushed {pushed:.2} m");
         assert!(struck.is_some() && jolt > 0.5 && pushed > 0.3);
+    }
+
+    #[test]
+    fn a_local_bus_calls_boards_and_leaves_on_the_correct_side() {
+        let land = land();
+        let mut d = Drive::new(land.clone(), KULLU, 1);
+        d.open_road(11.);
+        let stop = world::sites_of(&land).all.iter().filter(|s| s.kind == world::SiteKind::Shelter)
+            .min_by_key(|s| (s.x - KULLU.0).hypot(s.z - KULLU.1) as i64).unwrap();
+        let key = (stop.road.unwrap(), stop.sample, stop.side);
+        let eye = DVec3::new(stop.x, stop.y + 5., stop.z);
+        let mut cars = vec![];
+        let mut call = None;
+        for tick in 0..60 * 50 {
+            d.attend(11., 0., Some((eye.x, eye.z)), towards(eye, Vec3::NEG_Z));
+            d.step(ControlInput { handbrake: true, ..sim::NEUTRAL_INPUT });
+            d.others(eye, &mut cars);
+            if let Some((i, bus)) = cars.iter().enumerate().find(|(_, c)| c.here && c.boarding == Some(key)) {
+                assert!(bus.speed < 0.65 && bus.at.distance(eye) < 12.);
+                call.get_or_insert((i, bus.jumps, tick));
+            } else if let Some((i, jumps, start)) = call {
+                let bus = &cars[i];
+                assert_eq!(bus.jumps, jumps);
+                if bus.speed > 1. && bus.here {
+                    assert!(tick-start >= 6*60);
+                    return;
+                }
+            }
+        }
+        panic!("the local service failed to arrive and leave: {call:?}");
     }
 
     #[test]

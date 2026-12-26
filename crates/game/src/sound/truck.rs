@@ -2,15 +2,15 @@
 use super::{clamp01, damp, shelter, Scene};
 use crate::cabin::{Engine, RUN_DOWN};
 use audio::bank::{EngineName, Name};
-use audio::mixer::{Bus, Desk, Held, Hit, Spot, Strip, Wave, BONNET, EASE, OWN};
+use audio::mixer::{Bus, Desk, Held, Hit, Spot, Strip, Wave, BONNET, OWN};
 use audio::textures::TREAD_SPEED;
 use glam::Vec3;
 use sim::{x, TruckState, TUNING, WHEEL_STRIDE};
 use std::f32::consts::TAU;
 use world::Surface;
 
-const LOOPS: [Name; 13] = [
-    Name::GravelCrunch, Name::GravelRoar, Name::TarmacRoar, Name::TreadHum, Name::GrassSwish, Name::MudSquelch, Name::WaterSplash, Name::Squeal, Name::StonePings, Name::WindRush, Name::Rattle, Name::SoftEarth,
+const LOOPS: [Name; 12] = [
+    Name::DryGravel, Name::TarmacRoar, Name::TreadHum, Name::GrassSwish, Name::MudSquelch, Name::WaterSplash, Name::Squeal, Name::StonePings, Name::WindRush, Name::Rattle, Name::SoftEarth,
     Name::Intake,
 ];
 
@@ -20,7 +20,8 @@ struct Ground {
     gravel: f32,
     tarmac: f32,
     grass: f32,
-    mud: f32,
+    earth: f32,
+    bog: f32,
     water: f32,
     rock: f32,
 }
@@ -29,13 +30,28 @@ impl Ground {
     fn add(&mut self, surface: Surface) {
         *match surface {
             Surface::Gravel | Surface::Sand => &mut self.gravel,
-            Surface::Grass | Surface::Soil | Surface::Snow => &mut self.grass,
-            Surface::Mud | Surface::Bog => &mut self.mud,
-            Surface::Water | Surface::Slush => &mut self.water,
+            Surface::Grass | Surface::Snow => &mut self.grass,
+            Surface::Mud | Surface::Soil | Surface::Slush => &mut self.earth,
+            Surface::Bog => &mut self.bog,
+            Surface::Water => &mut self.water,
             Surface::Timber | Surface::Rock => &mut self.rock,
             Surface::Tarmac | Surface::WetTarmac | Surface::Ice => &mut self.tarmac,
         } += 0.25;
     }
+}
+
+#[test]
+fn shoulder_contacts_are_dry_and_a_ford_can_mix_with_them() {
+    let mut ground = Ground::default();
+    for kind in [Surface::Mud, Surface::Soil, Surface::Gravel, Surface::Slush] {
+        ground.add(kind);
+    }
+    assert_eq!((ground.water, ground.bog, ground.earth, ground.gravel), (0., 0., 0.75, 0.25));
+    let mut ford = Ground::default();
+    for kind in [Surface::Mud, Surface::Gravel, Surface::Water, Surface::Bog] {
+        ford.add(kind);
+    }
+    assert_eq!((ford.water, ford.bog, ford.earth, ford.gravel), (0.25, 0.25, 0.25, 0.25));
 }
 
 pub struct TruckVoice {
@@ -131,22 +147,22 @@ impl TruckVoice {
         let hunt = 1. + (0.006 * idle + 0.0015) * ((self.hunting * 5.3).sin() + (self.hunting * 8.9 + 1.).sin());
         let revs = clamp01((rpm - 750.) / 3600.);
         if let Some(engine) = &self.engine {
-            desk.rev(engine, rpm * hunt, self.load, alive * level * (0.2 + 0.2 * revs + 0.44 * self.load * (0.5 + 0.5 * revs)), pitch, 0.03);
+            desk.rev(engine, rpm * hunt, self.load, alive * level * (0.185 + 0.14 * revs + 0.30 * self.load * (0.5 + 0.5 * revs)), pitch, 0.03);
         }
         if self.spot.is_none() {
             let to = (scene.eye - at).as_vec3();
             let facing = to.dot(turn * Vec3::Z) / to.length().max(1.);
             // It mumbles along on a light pedal and opens up on a heavy one.
-            desk.brighten(facing * 3. - 2.5 + 3.5 * self.load);
+            desk.brighten(facing * 2.4 - 3.2 + 2.4 * self.load);
         }
         if let Some(whistle) = &mut self.whistle {
-            desk.set(whistle, 0.011 * self.boost.powf(1.6), 2700. + 5200. * self.boost + rpm * 0.35, 0.05);
+            desk.set(whistle, 0.004 * self.boost.powf(1.6), 2700. + 5200. * self.boost + rpm * 0.35, 0.05);
         }
         if let Some(whine) = &mut self.whine {
             // The transfer case sings in low range, and the axles hum along with the wheels.
             let low = s[x::LOW_RANGE] > 0.5;
             let turns = speed.abs() / (TAU * TUNING.tyre_radius as f32);
-            let gain = clamp01(speed.abs() / 2.5) * (0.3 + 0.7 * self.load) * if low { 0.034 } else { 0.012 };
+            let gain = clamp01(speed.abs() / 2.5) * (0.3 + 0.7 * self.load) * if low { 0.021 } else { 0.007 };
             desk.set(whine, gain, (turns * if low { 118. } else { 41. }).clamp(30., 1900.), 0.05);
         }
 
@@ -217,31 +233,32 @@ impl TruckVoice {
         self.slide += (slide - self.slide) * damp(14., scene.dt);
         self.shake += ((quick / 4.).sqrt() - self.shake) * damp(9., scene.dt);
         let (s, shake) = (self.slide, self.shake);
-        // Even a muddy road has stones in it.
-        let loose = ground.gravel + ground.rock * 0.35 + ground.mud * 0.22;
+        // The shoulder shares a continuous tread bed with gravel. Only a bog
+        // gets suction, and only real water triggers the entry splash.
+        let loose = ground.gravel + ground.rock * 0.35;
+        let earth = ground.earth + ground.bog + ground.gravel * 0.72;
         let spun = clamp01((s - 0.4) / 6.);
         let hard = ground.tarmac + ground.rock * 0.6;
         // Wind and rattles are for those on board.
         let aboard = f32::from(self.spot.is_none());
         let wanted: [(f32, f32); LOOPS.len()] = [
-            (loose * clamp01(pace / 2.2) * clamp01(1.25 - pace / 15.) * 0.42, 0.72 + 0.045 * pace),
-            (loose * clamp01(clamp01((pace - 2.5) / 17.) * 0.52 + spun * 0.5), 0.7 + 0.021 * (pace + s * 0.7).min(26.)),
-            ((ground.tarmac + ground.rock * 0.7) * clamp01(pace / 23.).powf(1.2) * 0.58, 0.74 + 0.016 * pace),
+            (loose * (clamp01(pace / 3.) * 0.26 + spun * 0.14), 0.68 + 0.032 * (pace + s * 0.5).min(22.)),
+            ((ground.tarmac + ground.rock * 0.7) * clamp01(pace / 23.).powf(1.2) * 0.46, 0.74 + 0.016 * pace),
             ((hard + loose * 0.1) * clamp01(pace / 17.) * 0.3, (pace / TREAD_SPEED as f32).clamp(0.08, 2.6)),
-            (ground.grass * (clamp01(pace / 11.) * 0.5 + spun * 0.3), 0.7 + 0.022 * (pace + s * 0.5)),
+            (ground.grass * (clamp01(pace / 11.) * 0.32 + spun * 0.2), 0.7 + 0.022 * (pace + s * 0.5)),
             // Only a wheel that digs itself in is heard to squelch.
-            (ground.mud * clamp01((s - 1.8) / 7.) * 0.13, 0.6 + 0.012 * s.min(12.)),
+            (ground.bog * clamp01((s - 1.8) / 7.) * 0.13, 0.6 + 0.012 * s.min(12.)),
             (ground.water * (clamp01(pace / 5.) * 0.75 + spun * 0.3), 0.72 + 0.026 * pace),
             (ground.tarmac * clamp01(pace / 3.5 + s / 6.) * clamp01(scrub * 1.7) * 0.42, 0.88 + 0.12 * clamp01(pace / 20.) + 0.08 * clamp01(scrub)),
-            (aboard * ground.gravel * clamp01((pace - 4.) / 14. + spun * 0.8) * 0.55, 0.85 + 0.012 * pace),
-            (aboard * clamp01(pace / 27.).powf(1.9) * 0.85, 0.7 + 0.018 * pace),
-            (aboard * clamp01((shake - 0.09) / 1.1).powf(0.85) * 0.62, 0.9 + 0.12 * clamp01(shake)),
-            (ground.mud * (clamp01(pace / 7.).powf(0.8) * 0.62 + spun * 0.3), 0.74 + 0.02 * (pace + s * 0.4).min(20.)),
-            (0.34 * pull, 0.75 + 0.7 * pull),
+            (aboard * ground.gravel * clamp01((pace - 4.) / 14. + spun * 0.8) * 0.17, 0.85 + 0.012 * pace),
+            (aboard * clamp01(pace / 27.).powf(1.9) * 0.22, 0.7 + 0.018 * pace),
+            (aboard * clamp01((shake - 0.09) / 1.1).powf(0.85) * 0.36, 0.9 + 0.12 * clamp01(shake)),
+            (earth * (clamp01(pace / 7.).powf(0.8) * 0.51 + spun * 0.18), 0.74 + 0.02 * (pace + s * 0.4).min(20.)),
+            (0.23 * pull, 0.75 + 0.7 * pull),
         ];
         for (held, (gain, rate)) in self.loops.iter_mut().zip(wanted) {
             if let Some(held) = held {
-                desk.set(held, gain * level, rate, EASE);
+                desk.set(held, gain * level, rate, 0.075);
             }
         }
         let wet = ground.water > 0.;
@@ -361,7 +378,7 @@ impl TruckVoice {
                 self.pressed = false;
                 if self.boost > 0.42 {
                     let rate = desk.between(0.9, 1.1);
-                    desk.once(Name::BlowOff, out, Hit::new(0.24 * self.boost, rate));
+                    desk.once(Name::BlowOff, out, Hit::new(0.15 * self.boost, rate));
                 }
             }
         }

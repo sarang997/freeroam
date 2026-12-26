@@ -37,12 +37,12 @@ const fn kind(colour: [f32; 3], [roll, slide, gravity, life, size, opacity]: [f3
 
 fn of(surface: Surface) -> Option<Kind> {
     Some(match surface {
-        Surface::Gravel => kind([0.61, 0.463, 0.262], [0.75, 2.6, 0., 2.1, 1.45, 0.5]),
+        Surface::Gravel => kind([0.49, 0.395, 0.285], [1.35, 2.1, 0., 1.55, 1.35, 0.29]),
         Surface::Grass => kind([0.361, 0.292, 0.137], [0.22, 1.8, 0.3, 1.4, 0.95, 0.36]),
         // Only a sliding tyre smokes on tarmac.
-        Surface::Tarmac => kind([0.62, 0.62, 0.63], [0., 1.5, 0., 1.7, 1.2, 0.32]),
+        Surface::Tarmac => kind([0.62, 0.62, 0.63], [0., 1.3, 0., 1.15, 0.92, 0.21]),
         Surface::Mud => kind([0.09, 0.055, 0.03], [0.7, 5., 9.8, 0.75, 0.13, 0.95]),
-        Surface::Soil => kind([0.496, 0.334, 0.179], [0.55, 2.8, 0., 1.9, 1.3, 0.46]),
+        Surface::Soil => kind([0.496, 0.334, 0.179], [1.15, 2.5, 0., 1.6, 1.26, 0.31]),
         Surface::Sand => kind([0.652, 0.548, 0.351], [0.6, 4., 2.2, 0.9, 0.8, 0.45]),
         Surface::Snow => kind([0.93, 0.95, 0.98], [0.8, 5., 3.2, 0.9, 0.7, 0.55]),
         Surface::Slush => kind([0.7, 0.74, 0.78], [2.2, 4., 9.8, 0.6, 0.24, 0.55]),
@@ -75,7 +75,8 @@ impl WheelSpray {
                 continue;
             };
             let slide = w.slide.abs().min(14.);
-            let rate = (speed - 2.).max(0.) * kind.roll + (slide - 0.6).max(0.) * kind.slide;
+            let onset = if w.surface == Surface::Tarmac { 3. } else { 0.6 };
+            let rate = (speed - 2.).max(0.) * kind.roll + (slide - onset).max(0.) * kind.slide;
             if kind.gravity < 1. {
                 raised += rate;
             }
@@ -90,12 +91,12 @@ impl WheelSpray {
             while *owed >= 1. {
                 *owed -= 1.;
                 // Dust drifts after the truck, while wet ground is flung out behind and to the sides.
-                let (carried, loose) = if wet { (0.45, 2.6) } else { (0.22, 1.1) };
+                let (carried, loose) = if wet { (0.45, 2.6) } else { (0.14, 0.66) };
                 let scale = 0.7 + dice.next() * 0.6;
                 let rise = if wet {
                     1.4 + dice.next() * (1.2 + speed * 0.16 + slide * 0.2)
                 } else {
-                    0.5 + dice.next() * 0.7
+                    0.12 + dice.next() * (0.33 + 0.024 * slide)
                 };
                 emit(Puff {
                     at: w.at
@@ -115,7 +116,7 @@ impl WheelSpray {
                         * if wet {
                             1.
                         } else {
-                            0.6 + (rate / 22.).min(0.9)
+                            0.67 + (rate / 29.).min(0.8)
                         },
                     gravity: kind.gravity,
                     opacity: kind.opacity

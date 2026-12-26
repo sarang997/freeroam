@@ -162,6 +162,24 @@ pub enum Chosen {
     Way(Crossing),
 }
 
+/// One temperament per journey, never re-rolled during a manoeuvre.
+/// The ordinary range matches the original journey simulation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Temper { Regular, Brisk, Impatient }
+
+impl Temper {
+    fn choose(name: VehicleName, draw: f64) -> Self {
+        if !matches!(name, VehicleName::Car | VehicleName::Jeep | VehicleName::Bike) { return Self::Regular; }
+        if draw < 0.04 { Self::Impatient } else if draw < 0.29 { Self::Brisk } else { Self::Regular }
+    }
+
+    fn urgency(self, road: RoadKind, grip: f64) -> f64 {
+        if road > RoadKind::Hill { return 0.; }
+        let amount = match self { Self::Regular => 0., Self::Brisk => 0.48, Self::Impatient => 1. };
+        amount * clamp((grip - 0.76) / 0.24, 0., 1.) * if road == RoadKind::Hill { 0.65 } else { 1. }
+    }
+}
+
 /// One vehicle of the pool, with whatever its driver has in mind.
 pub struct RoadUser {
     pub vehicle: Vehicle,
@@ -175,6 +193,7 @@ pub struct RoadUser {
     pub lane: usize,
     /// What makes this driver faster or slower than others.
     pub haste: f64,
+    temper: Temper,
     /// Seconds until lanes are thought about again.
     pub mull: f64,
     /// Driving on the wrong side to get past something.
@@ -219,6 +238,7 @@ impl RoadUser {
             out: 0.0,
             lane: 0,
             haste: 1.0,
+            temper: Temper::Regular,
             mull: 0.0,
             passing: false,
             polite: 0.0,
@@ -357,6 +377,11 @@ struct Look {
 /// Everyone on the roads around the player: a few dozen vehicles, wherever in the mountains or plains that is.
 pub struct RoadTraffic {
     pub vehicles: Vec<RoadUser>,
+    /// Enable native driver profiles for new arrivals. Off for reference journey replays.
+    pub varied_drivers: bool,
+    /// Local services use the existing vehicle pool and stop on the correct side.
+    pub bus_service: bool,
+    next_service: i32,
     /// Things on the road that are not vehicles, for anyone who wants to put something there.
     pub obstacles: Vec<Being>,
     /// Fallen rocks. They belong to `Rockfall`.
@@ -417,6 +442,9 @@ impl RoadTraffic {
         };
         Self {
             vehicles,
+            varied_drivers: false,
+            bus_service: false,
+            next_service: 0,
             obstacles: Vec::new(),
             rocks: Vec::with_capacity(16),
             walkers: Vec::with_capacity(48),
@@ -450,6 +478,9 @@ impl RoadTraffic {
             retire(v, &mut sim.physics);
         }
         self.refresh(x, z);
+        if self.bus_service && self.wanted > 0 {
+            self.dispatch(sim, x, z, true);
+        }
         for _ in 0..400 {
             if self.active() >= self.wanted {
                 break;
@@ -650,6 +681,9 @@ impl RoadTraffic {
                 retire(v, &mut sim.physics);
             }
         }
+        if self.bus_service && self.scene.tick >= self.next_service && self.active() < self.wanted {
+            self.dispatch(sim, x, z, false);
+        }
         let active = self.active();
         if active < self.wanted {
             // Somebody who flies outruns the traffic, which then has to come more quickly.
@@ -708,21 +742,60 @@ impl RoadTraffic {
             return;
         }
         let name = pick(kind, line.y[i] * REAL_HEIGHT, chance(3));
-        let Some(at) = self.vehicles.iter().position(|u| !u.here && u.name == name) else { return };
+        self.spawn(sim, road, i, name, None);
+    }
+
+    /// On a cut, let a scheduled bus already be on its way. During play
+    /// introduce it only at the far boundary or out of sight like other traffic.
+    fn dispatch(&mut self, sim: &mut SimWorld, x: f64, z: f64, cut: bool) {
+        let land = self.scene.land.clone();
+        self.next_service = self.scene.tick.saturating_add(180);
+        let stop = world::sites_of(&land).all.iter()
+            .filter(|s| s.kind == world::SiteKind::Shelter && hypot(s.x - x, s.z - z) < 350.)
+            .min_by(|a,b| hypot(a.x - x, a.z - z).total_cmp(&hypot(b.x - x, b.z - z)));
+        let Some(stop) = stop else { return };
+        let Some(road) = stop.road else { return };
+        let line = &land.roads[road];
+        if self.vehicles.iter().any(|v| v.here && v.name == VehicleName::Bus && v.road == road &&
+            v.dir == stop.side && (-15.0..430.0).contains(&((stop.sample as f64 * ROAD_STEP - v.along) * v.way()))) {
+            return;
+        }
+        let start = if cut { 23 } else { 68 };
+        for back in (start..=165).step_by(9) {
+            let Some(i) = stop.sample.checked_add_signed(-back * stop.side as isize) else { continue };
+            if i < 4 || i + 5 >= line.count || line.built[i] != Built::Open { continue; }
+            let distance = hypot(line.x[i] - x, line.z[i] - z);
+            if distance < (if cut { FRONT } else { HIDDEN }) || distance > BORN[1] { continue; }
+            if !cut && distance < FAINT && self.gaze.is_some_and(|g| !g.misses(&land, line.x[i], line.y[i], line.z[i])) { continue; }
+            self.luck += 1;
+            if self.spawn(sim, road, i, VehicleName::Bus, Some(stop.side)) {
+                self.next_service = self.scene.tick.saturating_add(60 * 105);
+                return;
+            }
+        }
+    }
+
+    fn spawn(&mut self, sim: &mut SimWorld, road: usize, i: usize, name: VehicleName, service: Option<Way>) -> bool {
+        let chance = |k: i32| hash2(self.luck, k, 941);
+        let scene = &self.scene;
+        let line = &scene.land.roads[road];
+        let kind = line.kind[i];
+        let Some(at) = self.vehicles.iter().position(|u| !u.here && u.name == name) else { return false };
 
         let lanes = ROAD_SHAPES[kind as usize].lanes;
         let v = &mut self.vehicles[at];
-        v.dir = if chance(4) < 0.5 { 1 } else { -1 };
-        v.lane = (chance(5) * lanes.len() as f64) as usize;
+        v.dir = service.unwrap_or_else(|| if chance(4) < 0.5 { 1 } else { -1 });
+        v.lane = if service.is_some() { lanes.len() - 1 } else { (chance(5) * lanes.len() as f64) as usize };
         v.road = road;
         v.along = i as f64 * ROAD_STEP;
         v.out = lanes[v.lane];
         // Some never get where they were going.
         let heavy = matches!(name, VehicleName::Lorry | VehicleName::Bus);
-        v.broken = (RoadKind::FourLane..=RoadKind::Hill).contains(&kind) && heavy && chance(6) < 0.05 && line.built[i] == Built::Open && line.lay[i] == 0.0;
+        v.broken = service.is_none() && (RoadKind::FourLane..=RoadKind::Hill).contains(&kind) && heavy && chance(6) < 0.05 && line.built[i] == Built::Open && line.lay[i] == 0.0;
         if v.broken {
             v.out = f64::from(line.paved[i]) - v.kind.width / 2.0 + 0.35;
         }
+        v.temper = if self.varied_drivers { Temper::choose(name, chance(9)) } else { Temper::Regular };
         v.haste = 0.86 + chance(7) * 0.28;
         v.stretch = scene.crossings.stretch_at(road, v.along);
         (v.turn, v.halt, v.chosen) = (None, None, Chosen::Nothing);
@@ -737,7 +810,7 @@ impl RoadTraffic {
         let meets = |o: &Being| (o.x - own.x).abs() < room + o.half_length && (o.z - own.z).abs() < room + o.half_length && (o.y - own.y).abs() < 6.0;
         // Everyone else as last seen, and the other vehicles as they are now.
         if scene.beings.iter().any(|o| o.user.is_none() && meets(o)) || self.vehicles.iter().any(|u| u.here && meets(&u.being)) {
-            return;
+            return false;
         }
         let v = &mut self.vehicles[at];
         if !v.broken {
@@ -752,6 +825,7 @@ impl RoadTraffic {
         scene.note(v);
         (v.position, v.rotation) = scene.pose(v);
         v.jumps += 1;
+        true
     }
 }
 
@@ -1004,7 +1078,11 @@ impl Scene {
         let downhill = clamp(1.0 + climb.min(0.0) * if LOADED[name] > 3.0 { 2.4 } else { 0.9 }, 0.6, 1.0);
         let bends = f64::from(self.limit(v.road)[if v.dir == 1 { 0 } else { line.count } + i]) * (v.kind.lean * self.grip).sqrt();
         let town = if self.land.settled(line.x[i], line.z[i]) > 0.25 { 0.72 } else { 1.0 };
-        (pace * HASTE[name] * v.haste * uphill * downhill * town * (0.55 + 0.45 * self.grip)).min(bends)
+        let urgency = v.temper.urgency(line.kind[i], self.grip);
+        let boost = if town < 1. { 0.05 } else { 0.35 };
+        let haste = v.haste + urgency * (1. + boost - v.haste);
+        let target = pace * HASTE[name] * haste * uphill * downhill * town * (0.55 + 0.45 * self.grip);
+        target.min(bends)
     }
 
     fn steer(&self, v: &mut RoadUser) {
@@ -1063,9 +1141,12 @@ impl Scene {
         let other = other.map(|k| &self.beings[k]);
 
         // Intelligent driver model: hurry toward the cruising speed, and hold back by how fast the gap closes.
+        // Quicker launch, unchanged braking and emergency gap calculation.
+        let urgency = v.temper.urgency(line.kind[i], self.grip);
         let pull = v.kind.pull;
+        let launch = pull * (1. + 0.32 * urgency);
         let ratio = speed / cruise.max(0.5);
-        let mut a = if speed > cruise { (-BRAKE * 1.4).max((cruise - speed) * 2.2) } else { pull * (1.0 - ratio * ratio * ratio * ratio) };
+        let mut a = if speed > cruise { (-BRAKE * 1.4).max((cruise - speed) * 2.2) } else { launch * (1.0 - ratio * ratio * ratio * ratio) };
         if let Some(o) = other {
             let lead = if o.road == v.road as i32 {
                 o.speed * v.way()
@@ -1078,13 +1159,13 @@ impl Scene {
             let slow = lead.max(-4.0);
             let room = if v.passing { 1.6 } else { stop } + (speed * HEADWAY[name] * if v.passing { 0.4 } else { 1.0 } + (speed * (speed - slow)) / (2.0 * (pull * BRAKE).sqrt())).max(0.0);
             let squeeze = room / gap.max(0.3);
-            a -= pull * squeeze * squeeze;
+            a -= launch * squeeze * squeeze;
             // Somebody comes the wrong way.
             if lead < -2.0 && gap < 60.0 {
                 warn(v, 1.2);
             }
         }
-        a = clamp(a, -HARDEST * (0.35 + 0.65 * self.grip), pull);
+        a = clamp(a, -HARDEST * (0.35 + 0.65 * self.grip), launch);
         // Feet take a moment as well, unless it is a matter of touching.
         v.push += clamp(a - v.push, -if gap < 3.0 { 4.0 * STAMP } else { STAMP } * STEP_SECONDS, EASY * STEP_SECONDS * if v.push < 0.0 { 2.5 } else { 1.0 });
         let a = if speed > 0.0 || v.push > 0.0 { v.push } else { 0.0 };
@@ -1221,7 +1302,7 @@ impl Scene {
         if shape.median > 0.0 {
             let here = self.force(v, lanes, v.lane, want);
             let mut best = v.lane;
-            let mut gain = 0.55;
+            let mut gain = 0.55 - 0.2 * v.temper.urgency(line.kind[i], self.grip);
             for k in [v.lane as i32 + 1, v.lane as i32 - 1] {
                 if k < 0 || k as usize >= lanes.len() {
                     continue;
@@ -1271,7 +1352,8 @@ impl Scene {
             return;
         }
         let standing = slow < 0.6;
-        let patient = if standing { ahead.gap > 15.0 || v.waiting() < if other.fixed { 0.8 } else { 3.2 } } else { ahead.gap > 24.0 || slow > want * 0.74 || want - slow < 1.8 };
+        let urge = v.temper.urgency(line.kind[i], self.grip);
+        let patient = if standing { ahead.gap > 15.0 || v.waiting() < if other.fixed { 0.8 } else { 3.2 } } else { ahead.gap > 24.0 + 4. * urge || slow > want * (0.74 + 0.12 * urge) || want - slow < 1.8 };
         if patient {
             return;
         }
@@ -1702,4 +1784,15 @@ fn warn(v: &mut RoadUser, patience: f64) {
 fn turning(line: &RoadLine, i: usize, a: i32, b: i32) -> f64 {
     let (p, q) = (i as i64 + i64::from(a.min(b)), i as i64 + i64::from(a.max(b)));
     (p.max(0)..=q.min(line.count as i64 - 1)).fold(0.0, |sum, k| sum + f64::from(line.bend[k as usize]) * ROAD_STEP)
+}
+
+#[test]
+fn hurried_drivers_are_rare_and_back_off_on_bad_surfaces() {
+    let count = |name| (0..1000).filter(|&i| Temper::choose(name, i as f64 / 1000.) == Temper::Impatient).count();
+    assert_eq!(count(VehicleName::Car), 40);
+    assert_eq!(count(VehicleName::Bus) + count(VehicleName::Lorry), 0);
+    let fast = Temper::Impatient;
+    assert!(fast.urgency(RoadKind::Highway, 1.) > Temper::Brisk.urgency(RoadKind::Highway, 1.));
+    assert_eq!(fast.urgency(RoadKind::Track, 1.), 0.);
+    assert_eq!(fast.urgency(RoadKind::Highway, 0.65), 0.);
 }

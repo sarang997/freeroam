@@ -57,7 +57,7 @@ pub struct TileImage {
     /// `Rgba8UnormSrgb` in `FINE_SIDES`, one after the other: colour, and how snowy the place is (1,500 to 5,500 m).
     pub colour: Vec<[u8; 4]>,
     /// `Rgb10a2Unorm` in `FINE_SIDES`: normal toward +X and +Z as 0.5 + 0.5 n, and open sky. Eight bits would show as steps
-    /// under a low sun.
+    /// under a low sun. Flooded tiles store the downhill current in submerged normals.
     pub slope: Vec<u32>,
     /// `R8Unorm` in `FINE_SIDES`: height of water above the ground, 100 + 80 for each metre.
     pub water: Vec<u8>,
@@ -138,7 +138,14 @@ impl TileMaker {
                 // Ground that curves upward around a place hides part of the sky.
                 let curve = (l + r + u + d - 4.0 * h) / step;
                 let open = 158.0 + 77.0 / (1.0 + curve.max(0.0) * 1.6) - curve.min(0.0) * 60.0;
-                slope.push([(nx / n * 0.5 + 0.5) as f32, (nz / n * 0.5 + 0.5) as f32, (open / 255.0).min(1.0) as f32]);
+                // Use the fall of the *water surface*, not the sides of its bed. A
+                // two-sample halo keeps this identical across neighbouring sheets.
+                let (nx, nz) = if self.flooded && f64::from(wet[i]) > h {
+                    current(&s.water, at + i, SIDE, step)
+                } else {
+                    (nx / n, nz / n)
+                };
+                slope.push([(nx * 0.5 + 0.5) as f32, (nz * 0.5 + 0.5) as f32, (open / 255.0).min(1.0) as f32]);
                 water.push(((f64::from(wet[i]) - h) * 80.0 + 100.0).clamp(0.0, 255.0) as u8);
             }
         }
@@ -372,4 +379,29 @@ fn shrink<T: Texel>(texels: &mut Vec<T>, sides: [usize; MIPS]) {
         }
         start = end;
     }
+}
+
+/// The packed current has length at most 0.25. Half-speed rapids start
+/// around a 0.7% grade. Missing samples beyond a bank imply no fall.
+fn current(water: &[f32], k: usize, side: usize, step: f64) -> (f64, f64) {
+    let fall = |stride: usize| {
+        let (a, b) = (water[k - stride], water[k + stride]);
+        if a.is_finite() && b.is_finite() { f64::from(a - b) / (4. * step) } else { 0. }
+    };
+    let (x, z) = (fall(2), fall(2 * side));
+    let scale = 0.25 / (0.012_f64.powi(2) + x * x + z * z).sqrt();
+    (x * scale, z * scale)
+}
+
+#[test]
+fn current_follows_the_water_level_and_ignores_missing_banks() {
+    let mut water = [10.; 25];
+    assert_eq!(current(&water, 12, 5, 1.), (0., 0.));
+    water[10] = 10.15;
+    water[22] = 10.1;
+    let (x, z) = current(&water, 12, 5, 1.);
+    assert!(x > 0. && z < 0. && x.hypot(z) <= 0.25);
+    water[14] = f32::NEG_INFINITY;
+    let (x, z) = current(&water, 12, 5, 1.);
+    assert!(x == 0. && z < 0.);
 }

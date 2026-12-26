@@ -15,7 +15,14 @@ struct Out {
 }
 @vertex fn vertex(@location(0) p: vec3f, @location(1) n: vec4f, @location(2) uv: vec2f, @location(3) tint: vec4f, @location(4) material: u32, @builtin(instance_index) i: u32) -> Out {
     let m = parts[i];
-    let q = vec4f(p, 1.);
+    var q = vec4f(p, 1.);
+    if m.more.z >= 8. {
+        // The front foot lifts and the arms swing in opposition.
+        let stride = sign(p.x) * m.more.w;
+        let leg = 1. - smoothstep(0.07, 0.86, p.y);
+        q.z += stride * (leg * 0.24 - smoothstep(0.15, 0.25, abs(p.x)) * 0.12);
+        q.y += leg * max(0., stride) * 0.085;
+    }
     let rel = vec3f(dot(m.x, q), dot(m.y, q), dot(m.z, q));
     // The fourth byte holds what rounding took from the other three.
     let extra = u32(i32(round(n.w * 127.)) & 255);
@@ -39,7 +46,31 @@ fn shaded(v: Out) -> vec4f {
     if wheel { film = part.paint.w * 0.35 * (patches * 0.5 + 0.75); }
     if glass { film *= 0.25; }
     if lamp { film = 0.; }
-    let clean = select(base, base * part.paint.rgb, v.kind == 1u);
+    var clean = select(base, base * part.paint.rgb, v.kind == 1u);
+    let model = u32(part.more.z);
+    let trim = u32(part.more.w) & 7u;
+    if v.kind == 5u {
+        clean = pow(v.tint.rgb, vec3f(2.2));
+    } else if model >= 7u {
+        if v.own.y > 0.68 && v.own.y < 1.35 { clean *= 0.45 + part.paint.rgb; }
+    } else if !wheel && !lamp && !glass {
+        // A coach's painted waist, contrasting cab roofs and a taxi stripe.
+        // Use model coordinates so the pattern survives a change of mesh.
+        let y = v.own.y;
+        let side = abs(v.normal.y) < 0.55;
+        if model == 0u && side && abs(v.own.x) > 1.12 && y > 0.74 && y < 1.43 {
+            let ribbon = y - 0.13 * sin(v.own.z * 0.92 + f32(trim));
+            let band = select(part.paint.rgb, vec3f(0.92, 0.8, 0.54), abs(ribbon - 1.12) < 0.047 || abs(ribbon - 0.98) < 0.018);
+            clean = mix(clean, band, 0.82);
+        }
+        if model == 1u && v.own.z < 0.5 && y > 2.18 && trim < 5u {
+            clean = mix(clean, select(vec3f(0.085,0.15,0.14),vec3f(0.1,0.2,0.32),trim < 2u),0.52);
+        }
+        if v.kind == 1u && model >= 2u && model <= 4u {
+            if trim == 4u && y > select(1.74,1.31,model==3u) { clean *= 0.16; }
+            if trim == 5u && abs(v.own.x) > 0.71 && abs(y-0.83) < 0.046 { clean = vec3f(0.96,0.49,0.035); }
+        }
+    }
     var s = surface(v.rel, normalize(v.normal), mix(clean, vec3f(0.235, 0.195, 0.145), film), mix(v.finish.x, 0.95, film));
     s.metal = select(v.finish.y * (1. - film), 0., lamp || glass);
     s.open = v.tint.a;
@@ -48,6 +79,16 @@ fn shaded(v: Out) -> vec4f {
         // The left is toward +X. Indicators and reversing lamps are the third and fourth circuit.
         let amber = select(part.lamps.w, part.lamps.z, v.own.x > 0.);
         s.glow = base * select(select(0.02, amber, circuit == 3u), select(part.lamps.y, part.lamps.x, circuit == 0u), circuit < 2u);
+    }
+    // The entry is on the left in India. Reveal the recessed steps while
+    // stopped, keeping the marker lights and wheel arches intact.
+    if model == 0u && part.more.w >= 8. && !wheel && !lamp && v.own.x > 1.08 &&
+        abs(v.own.z - 3.35) < 0.43 && v.own.y > 0.46 && v.own.y < 2.5 {
+        let stair = 1. - smoothstep(0.018,0.035,abs(fract((v.own.y - 0.46)*4.)-0.5));
+        let tread = stair * (1. - step(1.2,v.own.y));
+        s.albedo = vec3f(0.019,0.021,0.023) + vec3f(0.45,0.32,0.09)*tread;
+        s.glow = vec3f(0.16,0.1,0.04) * tread;
+        s.rough = 0.93;
     }
     if f.ground.x > 0. { s = soaked(s, f.ground.x, film); }
     var colour = lit(s);

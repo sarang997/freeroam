@@ -84,12 +84,12 @@ fn puff_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     at += vec3f(f.glow.w * 0.9, 0., -f.glow.w * 0.36) * p.age * (1. - p.wet);
     let size = p.size * mix(0.3 + 0.9 * sqrt(t), 0.55 + 0.6 * t, p.wet);
     // Dust rests on the ground and does not sink into it.
-    at.y += size * 0.34 * (1. - p.wet);
+    at.y += size * 0.2 * (1. - p.wet);
     let turn = p.luck * 6.283 + p.age * (p.luck - 0.5) * 0.9;
     let q = quad(v);
     let c = vec2f(cos(turn), sin(turn));
     let r = vec2f(q.x * c.x - q.y * c.y, q.x * c.y + q.y * c.x);
-    let rel = at + (air.right.xyz * r.x + air.up.xyz * r.y) * size;
+    let rel = at + (air.right.xyz * r.x + air.up.xyz * r.y * mix(0.68 + 0.32 * t, 1., p.wet)) * size;
     let hill = hills(at);
     let sun = hill.x * sun_near(at, vec3f(0., 1., 0.)) * (1. - f.below.w);
     let ray = normalize(at);
@@ -98,13 +98,15 @@ fn puff_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     var light = f.sunlight.rgb * sun * toward + skylight(0.4, hill.y) * mix(1., 0.13, f.below.w);
     light += headlamps(at, vec3f(0.)) * 1.3;
     let fade = smoothstep(0., 0.08, t) * square(1. - t) * smoothstep(0.4, 1.6, length(at));
-    return Out(f.clip_from_rel * vec4f(rel, 1.), q, exposed(aerial(p.colour * light, at)), vec4f(p.opacity * fade, p.luck, p.wet, 0.));
+    return Out(f.clip_from_rel * vec4f(rel, 1.), q, exposed(aerial(p.colour * light, at)), vec4f(p.opacity * fade, p.luck, p.wet, t));
 }
 @fragment
 fn puff_fragment(v: Out) -> @location(0) vec4f {
     let n = noise(v.uv * 0.23 + v.look.y * vec2f(7.31, 3.17));
     let r = length(v.uv) * 2.;
-    let cloud = smoothstep(1., 0.15, r + (n.x - 0.5) * 1.3) * smoothstep(1., 0.8, r) * (0.65 + 0.6 * n.y);
+    let curl = noise(v.uv * 0.49 + n.xy * 0.12 + vec2f(v.look.y, -0.16 * v.look.w));
+    let cloud = smoothstep(1., 0.08, r + (n.x - 0.5) * 0.73 + (curl.x - 0.5) * 0.39)
+        * smoothstep(1., 0.72, r) * (0.53 + 0.59 * n.y + 0.36 * curl.y);
     let drops = smoothstep(1., 0.55, r) * smoothstep(0.42, 0.62, n.y + (1. - r) * 0.35);
     return vec4f(v.colour, saturate1(mix(cloud, drops, v.look.z) * v.look.x));
 }

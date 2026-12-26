@@ -112,7 +112,8 @@ impl TruckLayer {
         }
         let red = if p.braking { 1. } else { p.low * 0.05 };
         if red > 0.02 {
-            push(0., 0.4, -3.1, Vec3::new(1.3, 0.05, 0.02) * red, 6.);
+            let at = p.at + (p.turn * Vec3::new(0., 0.4, -2.65)).as_dvec3();
+            lamps.push(Lamp::tail(at, p.turn * Vec3::Z, red * night));
         }
     }
 

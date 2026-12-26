@@ -46,7 +46,7 @@ fn every_sound_is_the_one_that_the_original_makes() {
     let ours = |name: &str| name.starts_with("truck.");
     let new = sounds().keys().filter(|name| !golden.iter().any(|g| g.name == **name)).filter(|name| !ours(name)).count();
     let coasting = ENGINES[1..].iter().map(|e| e.spec().speeds.len()).sum::<usize>();
-    assert_eq!(new, 12 + coasting, "twelve takes of new sounds, and engines that coast");
+    assert_eq!(new, 13 + coasting, "thirteen takes of new sounds, and engines that coast");
     let mut worst = (0.0, String::new());
     for wanted in golden.iter().filter(|g| !ours(&g.name)) {
         let off = if wanted.name.ends_with("Echo") {

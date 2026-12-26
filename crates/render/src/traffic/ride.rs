@@ -27,12 +27,12 @@ pub const WHEELS: [Wheels; 6] = [
 
 /// Paint for each vehicle in turn.
 const PAINTS: [&[u32]; 6] = [
-    &[0x2f7d5b, 0x2b5f9e, 0xa83a2c, 0xc9c4b4],
-    &[0xd9722e, 0x2a5fa8, 0xb3372b, 0x2f8060, 0xe0a52c],
-    &[0xf0f0ec, 0xc9bfa4, 0x5a1f22, 0x3c5a48],
-    &[0xf2f2ef, 0xb3282a, 0xb9bfc4, 0x2d5f94, 0xd9d2bf],
-    &[0xf0eee8, 0x27405f, 0x8c2f26],
-    &[0x17181b, 0x9c1f22, 0x24487a],
+    &[0x2f7d5b, 0x2b5f9e, 0xa83a2c, 0xc9c4b4, 0x138477, 0x652c49, 0x347e93],
+    &[0xd9722e, 0x2a5fa8, 0xb3372b, 0x2f8060, 0xe0a52c, 0x70815c, 0x428595, 0x883c2c],
+    &[0xf0f0ec, 0xc9bfa4, 0x5a1f22, 0x3c5a48, 0x343a42, 0x747d7b, 0xe2cfab],
+    &[0xf2f2ef, 0xb3282a, 0xb9bfc4, 0x2d5f94, 0xd9d2bf, 0x393b40, 0x79979d, 0x9d4c30, 0xe7ebf0],
+    &[0xf0eee8, 0x27405f, 0x8c2f26, 0x758965, 0xe6d8bf],
+    &[0x17181b, 0x9c1f22, 0x24487a, 0xcc803c, 0x466150],
 ];
 
 struct Spring {
@@ -62,6 +62,8 @@ pub struct Car {
     pub here: bool,
     /// Its place in the tables above.
     pub name: usize,
+    /// Road, sample and side of the bay a bus has reached.
+    pub boarding: Option<(usize, usize, i32)>,
     pub at: DVec3,
     pub turn: Quat,
     pub speed: f32,
@@ -110,6 +112,8 @@ impl Sprung {
 pub struct Ride {
     pub car: Car,
     pub paint: Vec3,
+    identity: u32,
+    pub trim: u32,
     pub dirt: f32,
     phase: f32,
     yaw: f32,
@@ -140,6 +144,8 @@ impl Ride {
         Self {
             car: Car::default(),
             paint: linear(paints[nth % paints.len()]),
+            identity: i as u32,
+            trim: 0,
             dirt: 0.35 + (i as f32 * 0.37).fract() * 0.65,
             phase: i as f32 * 2.4,
             yaw: 0.,
@@ -169,6 +175,16 @@ impl Ride {
         let yaw = forward.x.atan2(forward.z);
         let jumped = !before.here || before.jumps != car.jumps;
         if jumped {
+            // Pool slots are reused. Keep one finish through all camera and
+            // detail changes, then choose another on the next journey.
+            let mut key = self.identity.wrapping_mul(0x9e3779b9) ^ car.jumps.wrapping_mul(0x85ebca6b);
+            key ^= key >> 16;
+            key = key.wrapping_mul(0x7feb352d);
+            key ^= key >> 15;
+            let colours = PAINTS[car.name];
+            self.paint = linear(colours[key as usize % colours.len()]);
+            self.trim = (key >> 12) % 8;
+            self.dirt = 0.12 + 0.68 * (key >> 24) as f32 / 255.;
             (self.yaw, self.yaw_rate, self.steer) = (yaw, 0., 0.);
             (self.pace, self.velocity) = (car.speed, forward * car.speed);
             (self.roll, self.pitch, self.heave) = Default::default();

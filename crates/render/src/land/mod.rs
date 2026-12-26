@@ -256,7 +256,7 @@ impl LandLayer {
 
         let shared = include_str!("../core/instances.wgsl");
         let green = core.shader("plants", &[shared, include_str!("plants.wgsl")]);
-        let solid = core.shader("solids", &[shared, &blocks::palette(), include_str!("solids.wgsl")]);
+        let solid = core.shader("solids", &[shared, &blocks::palette(), include_str!("../ground/road.wgsl"), include_str!("solids.wgsl")]);
         let make = |shader, layout, field: &InstanceField, kind, vertex, fragment, cull| core.pipeline(&Paint { groups: &[layout, &field.layout], buffers: &[VERTEX], vertex, fragment, cull, ..Paint::new(vertex, shader, kind) });
         let back = Some(w::Face::Back);
         let (outbox, inbox) = channel();

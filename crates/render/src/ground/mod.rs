@@ -3,6 +3,7 @@
 mod far;
 mod lod;
 mod sheets;
+mod tracks;
 
 use crate::core::{array_texture, Core, Kind, Lamps, Layer, Mips, Paint, View};
 use bytemuck::{Pod, Zeroable};
@@ -44,6 +45,7 @@ struct Setup {
     morph: [f32; 4],
     /// Size of the far map. Real metres above which snow lies. Which study is shown.
     size: [f32; 4],
+    tracks: [f32; 4],
 }
 
 /// Writes one layer of one size of a picture.
@@ -79,6 +81,7 @@ fn scans(core: &Core) -> w::TextureView {
 
 pub struct GroundLayer {
     pub map: Arc<FarMap>,
+    pub tracks: tracks::Tracks,
     /// Atlas's scanned materials, for whatever else is made of stone.
     pub scans: w::TextureView,
     sheets: SheetStore,
@@ -125,9 +128,10 @@ impl GroundLayer {
         core.queue.write_buffer(&corners, 0, bytemuck::cast_slice(&list));
 
         let scans = scans(core);
+        let (tracks, mask) = tracks::Tracks::new(core);
         let s = &sheets.views;
         // Heights and roads hold numbers that must not be blended by the card.
-        let textures = [&s.heights, &s.roads, &views.height, &s.colour, &s.slope, &s.water, &s.ground, &s.kinds, &views.shape, &views.colour, &views.ground, &scans];
+        let textures = [&s.heights, &s.roads, &views.height, &s.colour, &s.slope, &s.water, &s.ground, &s.kinds, &views.shape, &views.colour, &views.ground, &scans, &mask];
         let mut entries = vec![w::BindGroupLayoutEntry {
             binding: 0,
             visibility: w::ShaderStages::VERTEX_FRAGMENT,
@@ -148,7 +152,7 @@ impl GroundLayer {
         let layout = d.create_bind_group_layout(&w::BindGroupLayoutDescriptor { label: Some("ground"), entries: &entries });
         let group = d.create_bind_group(&w::BindGroupDescriptor { label: Some("ground"), layout: &layout, entries: &bound });
 
-        let shader = core.shader("ground", &[include_str!("ground.wgsl")]);
+        let shader = core.shader("ground", &[include_str!("road.wgsl"), include_str!("ground.wgsl")]);
         let attributes = w::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Sint32x4];
         let buffers = [w::VertexBufferLayout { array_stride: size_of::<Patch>() as u64, step_mode: w::VertexStepMode::Instance, attributes: &attributes }];
         let make = |kind, fragment| core.pipeline(&Paint { groups: &[&layout], buffers: &buffers, fragment, ..Paint::new("ground", &shader, kind) });
@@ -165,6 +169,7 @@ impl GroundLayer {
             .collect();
         Self {
             spans,
+            tracks,
             map: Arc::new(map),
             near: make(Kind::Opaque, Some("near_fragment")),
             far: make(Kind::Opaque, Some("far_fragment")),
@@ -262,6 +267,7 @@ impl Layer for GroundLayer {
         core.queue.write_buffer(&self.patches, 0, bytemuck::cast_slice(&self.packed));
         let corner = (self.map.corner - eye).as_vec2();
         let setup = Setup {
+            tracks: self.tracks.upload(core, eye),
             far: [corner.x, corner.y, 1. / far::STEP as f32, 0.],
             morph: [lod::MORPH_START, lod::MORPH_END, (view.camera.eye.y as f32 - self.map.highest).max(0.), core.settings.detail],
             size: [self.map.across as f32, self.map.down as f32, self.snow_line, self.study as u8 as f32],

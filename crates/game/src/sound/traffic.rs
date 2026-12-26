@@ -143,7 +143,7 @@ impl Traffic {
                     voice.loose += (f32::from(rough) - voice.loose) * 0.5;
                 }
                 let doppler = desk.doppler(car.at, velocity);
-                let open = 1. - 0.6 * voice.hidden;
+                let open = 0.84 * (1. - 0.6 * voice.hidden);
                 if let Some(engine) = &voice.engine {
                     // No two of a kind sound quite the same, and none idles quite evenly.
                     let own = 0.95 + 0.1 * (i as f32 * 0.618).fract();
@@ -198,7 +198,7 @@ impl Traffic {
                     desk.once_at(tune, Bus::World, car.at, 9., Hit::new(0.6, 1.), 0.7, hidden);
                 } else {
                     let (times, seconds) = (1 + (desk.luck() * 1.6) as u8, desk.between(0.14, 0.48));
-                    desk.toot(kind.horn, car.at, 9., 0.5, times, seconds, hidden);
+                    desk.toot(kind.horn, car.at, 9., 0.36, times, seconds, hidden);
                 }
             }
             d.honks = honks;
@@ -226,7 +226,7 @@ impl Traffic {
                 let Some(spot) = desk.spot(Bus::World, kind.near, 0.4, car.at, hidden) else { continue };
                 let engine = desk.engine(kind.engine, spot.strip, d.rpm);
                 let tyres = desk.looped(Name::TarmacRoar, spot.strip);
-                let stones = desk.looped(Name::GravelCrunch, spot.strip);
+                let stones = desk.looped(Name::DryGravel, spot.strip);
                 let body = if kind.body > 0. { desk.looped(Name::Rattle, spot.strip) } else { None };
                 let turbo = if kind.turbo > 0. { desk.tone(Wave::Sine, spot.strip) } else { None };
                 d.voice = Some(Voice { spot, engine, tyres, stones, body, turbo, hidden, loose: 0., look: 0. });

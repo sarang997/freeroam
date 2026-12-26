@@ -1,42 +1,54 @@
 //! Sounds that this game has and the original has not: soft ground, the starter and the switches of the truck, and what
 //! other vehicles do besides running their engines.
 
-use std::f64::consts::PI;
+use super::dsp::{filter_loop, finish, level, noise, pink_loop, ring, round, silence, Filter, FilterKind::{Band, High, Low}, Random, Ring, Wander, FADE, ONCE, TAU};
 
-use super::dsp::{filter_loop, finish, level, noise, pink_loop, ring, round, silence, Filter, FilterKind::{Band, High, Low}, Random, Ring, Wander, FADE, ONCE, RING, TAU};
-
-/// Wheels on a soft, muddy road. Tyres press into earth, clods give way and pat against the arches. It is dull and warm,
-/// for anything that rings or rises in pitch would sound like water.
+/// Compact earth under the tread. Build the irregular grit envelope once, wrapping
+/// every burst through the seam. Pitched impacts here used to sound like bubbles.
 pub fn soft_earth(rate: f64) -> Vec<f32> {
     let r = &Random::new(701);
     let mut out = silence(4.3, rate);
     let n = out.len();
-    let seconds = n as f64 / rate;
-    let weight = filter_loop(pink_loop(n, r), rate, &[(Band, 105.0, 0.6), (Low, 420.0, 0.7)]);
-    let press = filter_loop(pink_loop(n, r), rate, &[(Band, 260.0, 0.45), (Low, 900.0, 0.7)]);
-    let crumble = filter_loop(noise(n, r), rate, &[(High, 500.0, 0.7), (Low, 1500.0, 0.6), (Low, 2600.0, 0.6)]);
-    // Blocks of the tread go in one after the other, each with a soft start and a softer end.
-    let mut tread = vec![0.0f32; n];
-    for _ in 0..150 {
-        let at = (r.next() * n as f64) as usize;
-        let span = round(r.between(0.05, 0.16) * rate) as usize;
-        let g = 0.25 + r.next().powi(2);
-        for i in 0..span {
-            let v = &mut tread[(at + i) % n];
-            *v = (f64::from(*v) + g * (PI * i as f64 / span as f64).sin().powi(2)) as f32;
-        }
-    }
-    let swell = Wander::new(5.0, r);
-    for (i, swell) in swell.steps(n).enumerate() {
-        let t = f64::from(tread[i]);
-        out[i] = ((f64::from(weight[i]) * (0.8 + 0.25 * t) + f64::from(press[i]) * (0.25 + 0.75 * t) + f64::from(crumble[i]) * 0.035 * (0.3 + t)) * (1.0 + 0.16 * swell)) as f32;
-    }
-    // Clods. They thud and fall a little in pitch, and die at once.
-    for _ in 0..90 {
-        let g = 0.2 * r.next().powi(2);
-        ring(&mut out, rate, r.next() * seconds, r.ratio(75.0, 210.0), r.between(0.007, 0.014), g, Ring { phase: r.next() * 6.28, attack: 0.002, bend: -8.0, ..RING });
+    let roll = filter_loop(pink_loop(n, r), rate, &[(Band, 135., 0.65), (Low, 370., 0.7)]);
+    let grit = filter_loop(noise(n, r), rate, &[(High, 380., 0.7), (Low, 1850., 0.6), (Low, 3200., 0.7)]);
+    let grains = clusters(n, rate, r, 245);
+    for (i, swell) in Wander::new(5., r).steps(n).enumerate() {
+        out[i] = (roll[i] + grit[i] * (0.035 + 0.36 * grains[i])) * (1. + 0.22 * swell as f32);
     }
     level(out, 0.12)
+}
+
+/// Broken stone has a brighter scrape and a quick, irregular attack. Use
+/// noise bursts instead of ringing tones at randomly changing pitches.
+pub fn dry_gravel(rate: f64) -> Vec<f32> {
+    let r = &Random::new(712);
+    let mut out = silence(3.7, rate);
+    let n = out.len();
+    let grains = clusters(n, rate, r, 410);
+    let grit = filter_loop(noise(n, r), rate, &[(High, 640., 0.55), (Low, 3100., 0.65)]);
+    let body = filter_loop(pink_loop(n, r), rate, &[(Band, 365., 0.6), (Low, 1150., 0.7)]);
+    for (i, swell) in Wander::new(13., r).steps(n).enumerate() {
+        out[i] = (body[i] + grit[i] * (0.04 + 0.75 * grains[i])) * (1. + 0.38 * swell as f32);
+    }
+    level(out, 0.12)
+}
+
+fn clusters(n: usize, rate: f64, r: &Random, count: usize) -> Vec<f32> {
+    let mut grains = vec![0.0f32; n];
+    for _ in 0..count {
+        let at = (r.next() * n as f64) as usize;
+        let weight = r.between(0.25, 1.);
+        for _ in 0..5 {
+            let start = at + (r.next() * rate * 0.045) as usize;
+            let span = round(r.between(0.005, 0.024) * rate) as usize;
+            let gain = (weight * r.between(0.25, 1.)) as f32;
+            for i in 0..span {
+                let t = i as f32 / span as f32;
+                grains[(start + i) % n] += gain * (t * 10.).min(1.) * (1. - t).powi(2);
+            }
+        }
+    }
+    grains
 }
 
 /// Air drawn in by an engine that works hard, heard as a dark breath behind it.

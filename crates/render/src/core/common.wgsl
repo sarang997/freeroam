@@ -309,6 +309,17 @@ fn skylight(up: f32, open: f32) -> vec3f {
 }
 /// Warm light that falls out of windows onto the ground around.
 fn homelight(near: f32) -> vec3f { return vec3f(1., 0.5, 0.17) * near * near * f.around.w; }
+// Fixed per room, including the painted windows on distant houses. Most
+// homes use tungsten, mixed with LEDs and the occasional cool shop tube.
+fn window_light(luck: f32) -> vec3f {
+    let bulb = fract(luck * 47.3);
+    if bulb < 0.54 { return mix(vec3f(1.15, 0.42, 0.16), vec3f(1., 0.74, 0.45), bulb / 0.54); }
+    if bulb < 0.75 { return vec3f(0.91, 0.84, 0.76); }
+    if bulb < 0.91 { return vec3f(0.52, 0.76, 1.16); }
+    if bulb < 0.96 { return vec3f(0.48, 0.91, 0.78); }
+    return vec3f(1.12, 0.45, 0.34);
+}
+
 /// Light that a surface sends to the eye, before the air gets at it.
 fn lit(s: Surface) -> vec3f {
     let v = -normalize(s.rel);

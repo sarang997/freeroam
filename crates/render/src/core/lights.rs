@@ -26,6 +26,14 @@ pub struct Lamp {
     pub edge: f32,
 }
 
+impl Lamp {
+    /// The lenses themselves stay bright. Only a little light reaches the
+    /// tarmac, in a short broad cone behind the vehicle.
+    pub fn tail(at: DVec3, forward: Vec3, power: f32) -> Self {
+        Self { at, colour: Vec3::new(0.25, 0.011, 0.004) * power, reach: 3.4, toward: -forward, edge: 0.85 }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
 struct Packed {

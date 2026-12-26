@@ -143,15 +143,10 @@ fn tin(data: vec3u) -> vec3f { return SHEETS[(data.y >> 24u) & 15u]; }
         s.albedo = vec3f(0.36, 0.345, 0.32) * (0.65 + 0.7 * grit.b) * (0.8 + 0.4 * dirt.x);
         if kind == 0u && face.y > 0.8 {
             // The road goes on over the bridge.
-            let n = noise(w.xz / 8.);
-            var tar = vec3f(0.105, 0.102, 0.098) * (0.75 + 0.5 * n.y) * (0.8 + 0.4 * noise(w.xz).w);
-            let edge = size.x * 0.5 - abs(v.at.x);
+            let edge = abs(v.at.x) - size.x * 0.5 + 0.56;
             let along = f32(v.data.z >> 20u) / 7. + v.at.z;
             let px = max(length(dpdx(v.rel)), length(dpdy(v.rel)));
-            let white = max(smoothstep(0.06 + px * 0.5, 0.05 - px * 0.3, abs(edge - 0.8)), smoothstep(0.06 + px * 0.5, 0.05 - px * 0.3, abs(v.at.x)) * step(abs(fract(along / 9.) - 0.5), 0.17));
-            s.albedo = mix(tar, vec3f(0.55, 0.54, 0.51), white * 0.75);
-            s.albedo = mix(s.albedo, vec3f(0.2, 0.17, 0.13), smoothstep(0.6, 0.1, edge) * 0.6);
-            s.rough = 0.8;
+            s = roadway(s, vec4f(v.at.x, along, edge, 2.), w, far, px);
         }
         if kind == 5u {
             // Crash barrier: a ribbed steel band on posts.
@@ -233,7 +228,7 @@ fn tin(data: vec3u) -> vec3f { return SHEETS[(data.y >> 24u) & 15u]; }
                     let goods = noise(vec2f(along / 5., y / 5.) + id);
                     s.albedo = vec3f(0.05, 0.043, 0.036) + goods.xyz * vec3f(0.16, 0.10, 0.07) * step(0.35, fract(y / 0.55));
                     s.open = 0.35;
-                    s.glow = vec3f(1., 0.72, 0.4) * (0.10 + goods.x * 0.35) * f.sun.w * 0.5;
+                    s.glow = window_light(id) * (0.10 + goods.x * 0.35) * f.sun.w * 0.5;
                 }
             }
         } else {
@@ -253,7 +248,7 @@ fn tin(data: vec3u) -> vec3f { return SHEETS[(data.y >> 24u) & 15u]; }
                     s.albedo = vec3f(0.02, 0.024, 0.027) + vec3f(0.10, 0.08, 0.06) * step(0.5, fract(id * 7.)) * step(abs(x), 0.5);
                     s.rough = 0.08;
                     s.normal = normalize(face + (dirt.xyz - 0.5) * 0.03);
-                    s.glow = vec3f(1., 0.55, 0.22) * step(0.45, fract(id * 31.)) * f.sun.w * (0.45 + 0.5 * fract(id * 57.));
+                    s.glow = window_light(id) * step(0.45, fract(id * 31.)) * f.sun.w * (0.45 + 0.5 * fract(id * 57.));
                 }
                 // The wall is thick, so the lintel throws a shadow.
                 s.open *= mix(0.55, 1., smoothstep(0.02, 0.35, middle + half_.y - y));

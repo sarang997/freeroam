@@ -172,20 +172,23 @@ impl Country {
         let howl = smooth(0.34, 0.95, scene.wind * (0.72 + 0.45 * high)) * swell;
         for (i, side) in SIDES.into_iter().enumerate() {
             let k = i as f32;
-            self.wind[i].set(desk, Name::PineWind, side, (0.05 + blow * (0.16 + 0.34 * here.forest + 0.12 * high)) * (1. - 0.06 * k), 0.86 + 0.2 * scene.wind + k * 0.03);
-            self.gale[i].set(desk, Name::Gale, side, 0.42 * howl * (1. - 0.08 * k), 0.9 + 0.22 * blow + k * 0.02);
+            self.wind[i].set(desk, Name::PineWind, side, (0.012 + blow * (0.03 + 0.065 * here.forest + 0.025 * high)) * (1. - 0.06 * k), 0.86 + 0.2 * scene.wind + k * 0.03);
+            self.gale[i].set(desk, Name::Gale, side, 0.058 * howl * (1. - 0.08 * k), 0.9 + 0.22 * blow + k * 0.02);
         }
 
         // Insects need warmth. At night they are everywhere but in the high desert.
         let warm = smooth(9., 18., warmth) * (1. - smooth(0.5, 0.9, scene.wind)) * here.low;
         let [side, other] = SIDES;
         self.night.set(desk, Name::NightInsects, side, 0.34 * night * warm * (1. - here.plains * 0.75) * (0.45 + 0.55 * here.forest) * (1. - here.settled * 0.5), 1.);
-        self.crickets.set(desk, Name::FieldCrickets, other, 0.32 * night.max(0.5 * during(hour, 17.8, 21., 1.)) * warm * here.plains * (0.35 + 0.65 * here.fields) * (1. - here.settled * 0.7), 1.);
-        self.day.set(desk, Name::Crickets, other, 0.1 * (1. - night) * warm * (1. - here.plains) * (1. - here.forest * 0.6) * (1. - here.settled), 1.);
+        self.crickets.set(desk, Name::FieldCrickets, other, 0.22 * night.max(0.5 * during(hour, 17.8, 21., 1.)) * warm * here.plains * (0.35 + 0.65 * here.fields) * (1. - here.settled * 0.7), 1.);
+        self.day.set(desk, Name::Crickets, other, 0.065 * (1. - night) * warm * (1. - here.plains) * (1. - here.forest * 0.6) * (1. - here.settled), 1.);
         let busy = during(hour, 7.5, 21., 1.6);
-        self.town.set(desk, Name::TownMurmur, side, smooth(0.02, 0.5, here.settled) * here.size * here.low * (0.04 + 0.2 * busy), 1.);
-        self.river.follow(desk, Name::BigRiver, 16., 1.);
-        self.stream.follow(desk, Name::Creek, 7., 1.);
+        self.town.set(desk, Name::TownMurmur, side, smooth(0.02, 0.5, here.settled) * here.size * here.low * (0.035 + 0.14 * busy), 1.);
+        // Leave space for the tyres when driving beside a river. The bank
+        // comes back into focus when we pull over or leave the truck.
+        let bank = if scene.flying { 1. } else { 1. - 0.4 * smooth(1., 10., scene.drive.speed().abs()) };
+        self.river.follow(desk, Name::BigRiver, 11., 0.21 * bank);
+        self.stream.follow(desk, Name::Creek, 5., 0.23 * bank);
         self.bazaar.follow(desk, Name::Bazaar, 16., during(hour, 9., 20.5, 1.2));
         self.hearth.follow(desk, Name::Kitchen, 5., during(hour, 6., 23., 1.));
         if inside < 0.5 {
@@ -313,7 +316,7 @@ impl Country {
         let d = &mut self.due;
         // Birds sing most at dawn, and hardly at all on a frozen pass.
         let lively = ((1. - night) * (0.55 + 0.45 * dawn) * smooth(-6., 6., warmth) + night * 0.16 * warm).max(0.05).powf(0.8) * (1. + 0.7 * scene.drive.cabin.calm);
-        if due(&mut d.bird, desk, 1.2 / lively, 5.5 / lively) {
+        if due(&mut d.bird, desk, 2.4 / lively, 8.5 / lively) {
             bird(desk, scene, &here, night > 0.6);
         }
         if due(&mut d.rooster, desk, 4., 15.) && village && dawn > 0.3 && here.real < 3900. {
@@ -321,7 +324,7 @@ impl Country {
         }
         if due(&mut d.dog, desk, 7., 32.) && (village || here.settled > 0.1) && night > 0.4 {
             let name = if here.real > 2600. || desk.luck() < 0.25 { Name::ShepherdDog } else { Name::StreetDog };
-            around(desk, scene, name, [50., 220.], 1., 16., 0.36);
+            around(desk, scene, name, [50., 220.], 1., 16., 0.23);
         }
         if due(&mut d.cow, desk, 12., 50.) && village && night < 0.5 && here.real < 3400. {
             let name = if desk.luck() < 0.45 { Name::Cow } else { Name::CowBell };

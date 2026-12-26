@@ -130,6 +130,7 @@ bank! {
     Metro "metro" 1 round HALF |rate, _| journey::metro(rate);
     Fire "fire" 1 round HALF |rate, _| journey::fire(rate);
     // Not in the original.
+    DryGravel "dryGravel" 1 round HALF |rate, _| cabin::dry_gravel(rate);
     SoftEarth "softEarth" 1 round HALF |rate, _| cabin::soft_earth(rate);
     Intake "intake" 1 round HALF |rate, _| cabin::intake(rate);
     Starter "starter" 1 once MOST |rate, _| cabin::starter(rate);

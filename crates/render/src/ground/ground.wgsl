@@ -1,4 +1,4 @@
-struct Setup { far: vec4f, morph: vec4f, size: vec4f }
+struct Setup { far: vec4f, morph: vec4f, size: vec4f, tracks: vec4f }
 @group(1) @binding(0) var<uniform> g: Setup;
 @group(1) @binding(1) var sheet_heights: texture_2d_array<f32>;
 @group(1) @binding(2) var sheet_roads: texture_2d_array<f32>;
@@ -12,6 +12,8 @@ struct Setup { far: vec4f, morph: vec4f, size: vec4f }
 @group(1) @binding(10) var far_colour: texture_2d_array<f32>;
 @group(1) @binding(11) var far_ground: texture_2d_array<f32>;
 @group(1) @binding(12) var scans: texture_2d_array<f32>;
+
+@group(1) @binding(13) var prints: texture_2d_array<f32>;
 
 const TURF = 0;
 const CRAGS = 1;
@@ -178,24 +180,46 @@ fn whitened(o: Ground, look: Look, w: vec3f) -> Ground {
     return out;
 }
 
-/// The river: melt water, green-grey where it is deep and white where stones break it.
-fn river(s: Surface, w: vec3f, depth: f32, far: f32) -> Surface {
-    let t = f.eye.w;
-    let calm = smoothstep(260., 900., far);
-    let p = w.xz;
-    let one = noise(p / 16. + vec2f(0.03, 0.09) * t);
-    let two = noise(vec2f(p.y, -p.x) / 8. + vec2f(-0.08, 0.05) * t);
-    let three = noise(p / 32. + vec2f(-0.02, 0.05) * t);
-    let lean = (vec2f(one.y, two.y) + vec2f(two.w, one.w) * 0.5 - 0.75) * (1. - calm);
-    let foam = smoothstep(0.62, 0.86, one.x * 0.45 + two.y * 0.35 + three.y * 0.35 + smoothstep(0.5, 0.05, depth) * 0.14) * (1. - calm * 0.6);
+// Two overlapping strokes carry ripples downhill. Each fades out before
+// wrapping, so bends cannot stretch the pattern indefinitely.
+fn river(s: Surface, w: vec3f, depth: f32, far: f32, current: vec2f, pixel: f32) -> Surface {
+    let near = 1. - smoothstep(170., 680., far);
+    let deep = smoothstep(0.05, 1.85, depth);
     var o = s;
-    let murk = 1. - exp(-depth * 1.9);
-    o.albedo = mix(s.albedo * 0.45, vec3f(0.085, 0.155, 0.145), murk);
-    o.albedo = mix(o.albedo, vec3f(0.62, 0.68, 0.68), foam * 0.75);
     o.face = vec3f(0., 1., 0.);
-    o.normal = normalize(vec3f(lean.x * 0.55, 1., lean.y * 0.55));
-    o.rough = mix(0.09 + calm * 0.2, 0.6, foam);
+    o.normal = o.face;
     o.open = 1.;
+    o.rough = 0.29;
+    let pool = vec3f(0.037, 0.103, 0.111);
+    o.albedo = mix(vec3f(0.079, 0.156, 0.145), pool, deep);
+    if near <= 0. { return o; }
+
+    let t = f.eye.w;
+    let p = w.xz;
+    let bar = noise(p / 64.);
+    let flow = current / max(1., length(current));
+    let rush = smoothstep(0.04, 0.88, length(flow));
+    let speed = flow * (1.1 + bar.x * 1.45);
+    let phase = fract(t * 0.25 + bar.x * 0.32);
+    let offset = fract(phase + 0.5);
+    let q = p + bar.yz * 0.68;
+    let lod = max(0., log2(max(1., pixel * 32.)));
+    let a = noise_at((q - speed * ((phase - 0.5) * 4.)) / 16., lod);
+    let b = noise_at((q - speed * ((offset - 0.5) * 4.)) / 16., lod);
+    let swell = mix(a, b, abs(phase * 2. - 1.));
+    // Small wind ripples persist on lakes and flat reaches.
+    let grain = noise_at(p / 4. + vec2f(0.0625, -0.03125) * t + swell.xy * 0.08, lod + 2.);
+    let shoal = (1. - smoothstep(0.15, 1.15, depth)) * (0.15 + bar.y);
+    let broken = smoothstep(0.51, 0.72, bar.x * 0.42 + bar.y * 0.58);
+    let riffle = rush * saturate1(shoal + broken);
+    let crest = swell.y * 0.55 + swell.x * 0.28 + grain.y * 0.17;
+    let foam = smoothstep(0.59, 0.76, crest + riffle * 0.10) * riffle;
+    let lean = (swell.xy - 0.5) * (0.12 + 0.28 * rush + riffle * 0.32) + (grain.xy - 0.5) * 0.16;
+    o.normal = normalize(vec3f(lean.x * near, 1., lean.y * near));
+    o.rough = mix(o.rough, 0.17 + 0.08 * riffle + 0.32 * foam, near);
+    let bed = mix(s.albedo * vec3f(0.46, 0.75, 0.68), o.albedo, smoothstep(0., 0.7, depth));
+    let body = bed * (0.68 + 0.5 * bar.x + 0.25 * swell.x) + vec3f(0.024, 0.042, 0.039) * riffle;
+    o.albedo = mix(o.albedo, mix(body, vec3f(0.65, 0.77, 0.75), foam), near);
     return o;
 }
 
@@ -261,7 +285,7 @@ fn study(v: Out, n: vec3f, albedo: vec3f) -> vec4f {
     if f.eye.y > 6000. && any(abs(at - 0.5) > vec2f(0.5)) { discard; }
     let wet = smoothstep(0.45, 0.75, shape.w);
     if wet > 0. {
-        let r = river(s, w, 1.5, far);
+        let r = river(s, w, 1.5, far, vec2f(0.), 1.);
         s.albedo = mix(s.albedo, r.albedo, wet);
         s.normal = normalize(mix(s.normal, r.normal, wet));
         s.rough = mix(s.rough, r.rough, wet);
@@ -288,66 +312,6 @@ fn road_at(on: vec2f, slot: i32) -> vec4f {
     if any(abs(vec3f(b.y, c.y, d.y) - a.y) > vec3f(8.)) { out.y = nearest.y; }
     return out;
 }
-/// A painted line, as wide as `half_` to each side, that never gets thinner than a pixel without getting fainter.
-fn line(d: f32, half_: f32, pixel: f32) -> f32 {
-    let w = max(half_, pixel * 0.5);
-    return smoothstep(w + pixel * 0.5, w - pixel * 0.5, abs(d)) * half_ / w;
-}
-
-fn roadway(s: Surface, r: vec4f, w: vec3f, far: f32, pixel: f32) -> Surface {
-    let code = u32(r.w + 0.5);
-    let kind = code & 7u;
-    let bare = (code & 8u) != 0u;
-    let n = noise(w.xz / 32.);
-    let m = noise(w.xz / 8.);
-    let grain = noise(w.xz / 1.);
-    var o = s;
-    // Traffic has pressed the edges of the verge flat, and dust lies there.
-    let verge = smoothstep(1.7, 0.1, r.z + (m.y - 0.5) * 1.2);
-    let dust = vec3f(0.225, 0.19, 0.145) * (0.72 + 0.56 * grain.w) * (0.85 + 0.3 * n.x);
-    o.albedo = mix(o.albedo, dust, verge * 0.6);
-    o.normal = normalize(mix(o.normal, o.face, verge * 0.45));
-    if kind > 3u {
-        // Ruts on an unsealed road.
-        let rut = line(abs(r.x) - 0.8, 0.28, max(pixel, 0.15));
-        let inside = smoothstep(0.3, -0.35, r.z + (m.x - 0.5) * 0.7);
-        o.albedo = mix(o.albedo, dust * (1. - 0.28 * rut), inside * 0.8);
-        return o;
-    }
-    let ragged = (m.y - 0.5) * 0.34 + (grain.y - 0.5) * 0.1;
-    let soft = max(pixel, 0.02);
-    let paved = smoothstep(soft, -soft, r.z + ragged + 0.05);
-    if paved <= 0. { return o; }
-    // Tarmac: bleached by the sun, polished and darkened where wheels run, patched here and there.
-    let lane = select(1.95, 1.55, kind == 3u);
-    let wheel = exp(-square((abs(abs(r.x) - lane) - 0.8) / 0.34));
-    let patch_ = smoothstep(0.71, 0.73, noise(w.xz / 64. + 0.37).z) * f32(kind == 3u);
-    var tar = vec3f(0.105, 0.102, 0.098) * (0.82 + 0.36 * n.x) * (0.8 + 0.4 * grain.w) * (0.9 + 0.2 * m.y);
-    tar *= 1. - 0.16 * wheel - 0.34 * patch_;
-    let crack = smoothstep(0.035, 0., abs(noise(w.xz / 16. + 0.11).y - 0.5)) * smoothstep(0.5, 0.68, n.y) * (1. - smoothstep(25., 70., far));
-    tar *= 1. - 0.5 * crack;
-    // Dust blown in from the edges.
-    tar = mix(tar, dust * 0.85, 0.5 * smoothstep(-0.75, 0.05, r.z + (n.y - 0.5) * 0.8) + 0.06);
-    if !bare {
-        let wear = smoothstep(0.18, 0.5, m.x * 0.6 + grain.x * 0.4 + select(0.1, -0.02, kind == 3u));
-        var white = line(r.z + 0.24, 0.055, pixel) * f32(kind < 3u);
-        var yellow = 0.;
-        let dash = smoothstep(0.02, -0.02, abs(fract(r.y / 9.) - 0.5) - 0.17);
-        if kind == 2u { white = max(white, line(r.x, 0.055, pixel) * dash); }
-        if kind == 3u { white = max(white, line(r.x, 0.045, pixel) * dash * 0.75); }
-        if kind == 1u { white = max(white, line(abs(r.x) - 5.05, 0.055, pixel) * dash); yellow = line(abs(r.x) - 1.55, 0.055, pixel); }
-        if kind == 0u { white = max(white, max(line(abs(r.x) - 6.65, 0.06, pixel), line(abs(r.x) - 10.15, 0.06, pixel)) * dash); yellow = line(abs(r.x) - 2.8, 0.06, pixel); }
-        tar = mix(tar, vec3f(0.56, 0.55, 0.52), white * wear * 0.85);
-        tar = mix(tar, vec3f(0.52, 0.36, 0.09), yellow * wear * 0.85);
-    }
-    o.albedo = mix(o.albedo, tar, paved);
-    let flat_ = normalize(s.face + vec3f(grain.x - 0.5, 0., grain.y - 0.5) * 0.12 * (1. - smoothstep(8., 40., far)));
-    o.normal = normalize(mix(o.normal, flat_, paved));
-    o.rough = mix(o.rough, 0.82 - 0.14 * wheel, paved);
-    o.open = mix(o.open, 1., paved * 0.8);
-    return o;
-}
-
 @fragment fn near_fragment(v: Out) -> @location(0) vec4f {
     // First and last texels lie exactly on the edges.
     let fine = (v.on * 256. + 0.5) / 257.;
@@ -355,7 +319,7 @@ fn roadway(s: Surface, r: vec4f, w: vec3f, far: f32, pixel: f32) -> Surface {
     let slot = v.slots.x;
     let c = textureSample(sheet_colour, smooth_clamp, fine, slot);
     let slope = textureSample(sheet_slope, smooth_clamp, fine, slot);
-    let depth = (textureSample(sheet_water, smooth_clamp, fine, slot).x * 255. - 100.) / 80.;
+    var depth = (textureSample(sheet_water, smooth_clamp, fine, slot).x * 255. - 100.) / 80.;
     let look = Look(c.rgb, 1500. + 4000. * c.a, upright(slope.xy), slope.z, depth,
         textureSample(sheet_ground, smooth_clamp, coarse, slot), textureSample(sheet_kinds, smooth_clamp, coarse, slot));
     let w = wrapped(v.rel);
@@ -363,19 +327,35 @@ fn roadway(s: Surface, r: vec4f, w: vec3f, far: f32, pixel: f32) -> Surface {
     let pixel = max(length(dpdx(v.rel)), length(dpdy(v.rel)));
     var road = vec4f(0., 0., 3., 0.);
     if v.slots.y >= 0 { road = road_at(v.on, v.slots.y); }
-    // The edge jitter plus offset in roadway is at most 0.27 m. Inside
+    // The edge jitter plus offset in roadway is at most 0.54 m. Inside
     // that margin the asphalt replaces the entire ground material.
     let sealed = (u32(road.w + 0.5) & 7u) <= 3u;
     var s = surface(v.rel, look.normal, look.colour, 0.92);
     s.open = look.open;
-    if !sealed || road.z > -0.27 - max(pixel, 0.02) {
+    if !sealed || road.z > -0.54 - max(pixel, 0.02) {
         s = painted(whitened(material(look, w, far), look, w), look, v.rel);
-        s.albedo *= 1. - 0.45 * smoothstep(-0.35, 0., depth);
+        // A broken line of wet shingle follows the shoreline.
+        if depth > -1.2 && depth < 0.95 {
+            let bank = noise(w.xz / 8.);
+            let edge = 1. - smoothstep(0.1, 0.95, abs(depth));
+            depth += (bank.x - 0.5) * 0.39 * edge;
+            s.albedo *= 1. + edge * ((bank.z - 0.5) * 0.68 - 0.16);
+        }
+        s.albedo *= 1. - 0.48 * smoothstep(-0.38, 0., depth);
     }
     if road.z < 2.5 { s = roadway(s, road, w, far, pixel); }
     s = weathered(s);
+    if g.tracks.z > 0. && far < 65. && depth < 0. {
+        let uv = (v.rel.xz - g.tracks.xy) * g.tracks.z + g.tracks.w;
+        let border = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+        if border < 0.5 {
+            let mask = textureSampleLevel(prints, smooth_clamp, uv, 0, 0.).x;
+            let ink = mask * (1. - smoothstep(0.33, 0.5, border)) * (1. - smoothstep(38., 65., far));
+            s.albedo *= 1. - ink * (0.69 + noise_at(w.xz, 2.).y * 0.5);
+        }
+    }
     if depth > 0. {
-        let r = river(s, w, depth, far);
+        let r = river(s, w, depth, far, look.normal.xz * 4., pixel);
         let k = smoothstep(0., 0.12, depth);
         s.albedo = mix(s.albedo, r.albedo, k);
         s.normal = normalize(mix(s.normal, r.normal, k));

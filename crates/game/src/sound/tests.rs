@@ -240,6 +240,24 @@ fn a_truck_rolls_without_its_engine_and_brakes_and_then_stays() {
 }
 
 #[test]
+fn a_gravel_track_has_tread_noise_without_splashing() {
+    let mut ear = Ear::new(place("Malana"), 12., false);
+    let (mut gravel, mut water) = (0, 0);
+    for _ in 0..300 {
+        let throttle = if ear.drive.speed() < 5.5 { 0.6 } else { 0. };
+        ear.tick(ControlInput { throttle, handbrake: false, ..STILL });
+        for wheel in &ear.drive.truck().wheels {
+            gravel += usize::from(wheel.contact && wheel.surface == world::Surface::Gravel);
+            water += usize::from(wheel.contact && wheel.surface == world::Surface::Water);
+        }
+    }
+    ear.save("gravel");
+    println!("{gravel} gravel contacts, {water} in water, level {:.3}", ear.level(1., 5.));
+    assert!(gravel > 600 && water == 0);
+    assert!((0.01..0.2).contains(&ear.level(1., 5.)));
+}
+
+#[test]
 fn a_muddy_road_is_heard_as_earth() {
     let land = Land::load(include_bytes!("../../../../assets/himachal.world")).unwrap();
     // The longest soft stretch of any track.

@@ -194,7 +194,7 @@ impl Stage {
         let things = LandLayer::new(&renderer.core, land.clone(), &ground.scans, Path::new(PLANTS));
         let town = TownLayer::new(&renderer.core, land.clone(), Path::new(TOWN));
         let truck = TruckLayer::new(&renderer.core)?;
-        let traffic = TrafficLayer::new(&renderer.core)?;
+        let traffic = TrafficLayer::new(&renderer.core, &land)?;
         let dust = AirLayer::new(&renderer.core);
         let mut drive = Drive::new(land.clone(), from, 1);
         // The nose points to where the road leads.
@@ -318,6 +318,8 @@ impl Stage {
             let w = &truck.wheels[i];
             SprayWheel { contact: w.contact, surface: w.surface, slide: w.slide_speed as f32, at: self.drive.to_world(w.point) }
         });
+        if jumped { self.ground.tracks.reset(); }
+        self.ground.tracks.follow(&spun, dt as f32);
         let raised = self.dust.spray(&mut self.spray, &spun, self.drive.velocity(), dt as f32);
         self.dirt = (self.dirt + raised * 0.004 * dt as f32).min(0.8);
         let (braking, reversing) = self.drive.braking();
@@ -367,6 +369,7 @@ impl Stage {
         self.fly = None;
         self.dirt = 0.25;
         self.spray = WheelSpray::default();
+        self.ground.tracks.reset();
         self.moved += 1;
         self.follow(0., true);
         self.drive.open_road(self.hour);
@@ -465,6 +468,22 @@ impl Stage {
         self.study = Study::Land;
         self.things_shown = true;
         self.look_from(DVec3::new(x, self.ground_at(x, z) + 27., z), 1.05, -0.20, 57.);
+    }
+
+    /// View the nearest bus bay without moving the player.
+    pub fn bus_stop(&mut self) {
+        let eye = self.fly.as_ref().map_or(self.camera.eye, |fly| fly.eye);
+        let shelters = world::sites_of(&self.drive.land).all.iter().filter(|s| s.kind == world::SiteKind::Shelter);
+        let Some(site) = shelters.min_by(|a,b| {
+            let distance = |x:f64,z:f64| (x-eye.x).hypot(z-eye.z);
+            distance(a.x,a.z).total_cmp(&distance(b.x,b.z))
+        }) else { return };
+        let at = DVec3::new(site.x, site.y, site.z);
+        let front = DVec3::new(site.hx, 0., site.hz);
+        let along = DVec3::new(site.hz, 0., -site.hx);
+        let mut camera = at + front * 2.65 + along * 11.35;
+        camera.y = (at.y + 5.8).max(self.ground_at(camera.x, camera.z) + 1.9);
+        self.look_at(camera, at + front * 2.10 + along * 1.45 + DVec3::Y * 1.25);
     }
 
     /// Low above the Beas, upstream of Manali.

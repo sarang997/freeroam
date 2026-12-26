@@ -1,6 +1,8 @@
 //! Everyone else on the road. Each kind of vehicle and wheel is drawn in one go, however many there are.
+mod cargo;
 mod distant;
 mod ride;
+mod stops;
 
 pub use distant::DistantLayer;
 pub use ride::{Car, Ride, Wheels, WHEELS};
@@ -76,6 +78,7 @@ pub struct TrafficLayer {
     fading: w::RenderPipeline,
     shadow: w::RenderPipeline,
     glare: w::RenderPipeline,
+    stops: Vec<stops::Stop>,
     rides: Vec<Ride>,
     gone: Vec<Ride>,
     dice: Dice,
@@ -92,9 +95,11 @@ pub struct TrafficLayer {
 }
 
 impl TrafficLayer {
-    pub fn new(core: &Core) -> anyhow::Result<Self> {
+    pub fn new(core: &Core, land: &world::Land) -> anyhow::Result<Self> {
         let props = Props::load()?;
-        let meshes: Vec<_> = props.shapes[..SHAPES / 2].iter().flat_map(|d| [d.high.clone(), d.low.clone()]).collect();
+        let mut meshes: Vec<_> = props.shapes[..SHAPES / 2].iter().flat_map(|d| [d.high.clone(), d.low.clone()]).collect();
+        meshes.extend(cargo::loads());
+        meshes.extend(stops::meshes(&props));
         let (vertices, indices, shapes) = pool(&core.device, "traffic", &meshes);
         let atlas = array_texture(&core.device, &core.queue, "traffic atlas", &props.atlas, Mips::Average);
         let d = &core.device;
@@ -126,6 +131,7 @@ impl TrafficLayer {
         let shine = core.shader("traffic glare", &[include_str!("glare.wgsl")]);
         let glare = core.pipeline(&Paint { groups: &[&glare_layout], cull: None, ..Paint::new("traffic glare", &shine, Kind::Add) });
         Ok(Self {
+            stops: stops::all(land),
             solid: make(Kind::Opaque, Some("fragment")),
             fading: make(Kind::Opaque, Some("fading_fragment")),
             shadow: make(Kind::Shadow, None),
@@ -159,6 +165,7 @@ impl TrafficLayer {
         }
         self.rides.truncate(cars.len());
         let cut = std::mem::replace(&mut self.cuts, cuts) != cuts;
+        for stop in &mut self.stops { stop.follow(watch, cars, cut); }
         if cut {
             self.gone.clear();
         }
@@ -249,14 +256,21 @@ impl TrafficLayer {
                 for &(level, fade) in levels {
                     let part = |m: Mat4, wheel: f32| {
                         let r = m.transpose();
-                        Part { rows: [r.x_axis.to_array(), r.y_axis.to_array(), r.z_axis.to_array()], paint: ride.paint.extend(ride.dirt).to_array(), lamps: *lamps, more: [fade, wheel, 0., 0.] }
+                        Part { rows: [r.x_axis.to_array(), r.y_axis.to_array(), r.z_axis.to_array()], paint: ride.paint.extend(ride.dirt).to_array(), lamps: *lamps, more: [fade, wheel, car.name as f32, (ride.trim + 8 * u32::from(car.boarding.is_some())) as f32] }
                     };
                     self.sorted.push((car.name * 2 + level, part(body, 0.)));
+                    if ride.trim < 3 && (v == 0 || far < WHEEL_SHADOWS) {
+                        let load = match car.name { 0 => Some(0), 2 => Some(1), 4 => Some(2), _ => None };
+                        if let Some(n) = load {
+                            self.sorted.push((SHAPES + n, part(body, 0.)));
+                        }
+                    }
                     if far < if v == 0 { WHEELS_SEEN } else { WHEEL_SHADOWS } {
                         self.sorted.extend((0..wheels.places.len()).map(|k| (wheels.shape * 2 + level, part(frame * ride.wheel(k), 1.))));
                     }
                 }
             }
+            for stop in &self.stops { stop.draw(view, v, &mut self.sorted); }
             self.sorted.truncate(PARTS - self.packed.len());
             let key = |(shape, part): &(usize, Part)| (*shape, part.more[0] < 1.);
             self.sorted.sort_unstable_by_key(key);
@@ -293,19 +307,19 @@ fn shine(ride: &Ride, view: &View, dim: f32, lamps: &mut Lamps, glares: &mut Vec
         lamps.push(Lamp { at: nose, colour: Vec3::new(1., 0.87, 0.68) * power * near * if bike { 0.5 } else { 0.8 }, reach: if bike { 24. } else { 36. }, toward: (forward - Vec3::Y * 0.05).normalize(), edge: if bike { 7. } else { 4.8 } });
         if ride.braking && to_focus < 70. {
             let tail = car.at + (car.turn * Vec3::new(0., 0.8, -length * 0.5 - 0.15)).as_dvec3();
-            lamps.push(Lamp { at: tail, colour: Vec3::new(1.3, 0.05, 0.02) * power, reach: 6., toward: Vec3::ZERO, edge: 0. });
+            lamps.push(Lamp::tail(tail, forward, power * if bike { 0.5 } else { 1. }));
         }
     }
     // Lamps shine one way, so at a glance from the side there is little to see.
     let toward = -gaze.dot(forward);
     let facing = toward.abs() / far.max(0.1);
     let ahead = toward > 0.;
-    let bright = power * if ahead { 0.25 + 1.15 * facing.powi(6) } else { (if ride.braking { 0.75 } else { 0.3 }) * (0.3 + 0.7 * facing) };
+    let bright = power * if ahead { 0.25 + 1.15 * facing.powi(6) } else { (if ride.braking { 0.46 } else { 0.22 }) * (0.3 + 0.7 * facing) };
     let high = [0.95, 0.95, 0.86, 0.72, 0.76, 0.85][car.name];
     for side in if bike { &[0.][..] } else { &[1., -1.] } {
         let at = gaze + car.turn * Vec3::new(side * width * 0.36, high, length * if ahead { 0.5 } else { -0.5 });
         let tone = if ahead { [1., 0.86, 0.62, bright] } else { [1., 0.09, 0.05, bright] };
-        glares.push(Glare { at: at.to_array(), size: if ahead { 1. } else { 0.55 }, tone });
+        glares.push(Glare { at: at.to_array(), size: if ahead { 1. } else { 0.4 }, tone });
     }
 }
 
