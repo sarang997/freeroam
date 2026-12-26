@@ -25,7 +25,10 @@ fn main() -> anyhow::Result<()> {
     let (from, to, hour) = (text("--from", "Kullu"), text("--to", "Manali"), number("--hour", "9.3")?);
     if args.first().is_some_and(|a| a == "tour") {
         let size = [number("--width", "1920")? as u32, number("--height", "1080")? as u32];
-        return tour::run(&tour::Tour { from, to, hour, seconds: number("--seconds", "40")?, every: number("--every", "0")?, size, air: args.iter().any(|a| a == "--air"), burst: text("--burst", ""), climb: number("--climb", "300")? as u32 });
+        return tour::run(&tour::Tour { from, to, hour, seconds: number("--seconds", "40")?, every: number("--every", "0")?, size, compare: args.iter().any(|a| a == "--compare"), empty: args.iter().any(|a| a == "--empty"), air: args.iter().any(|a| a == "--air"), burst: text("--burst", ""), climb: number("--climb", "300")? as u32 });
+    }
+    if args.first().is_some_and(|a| a == "portraits") {
+        return tour::portraits(&from, &to, hour);
     }
     if args.first().is_some_and(|a| a == "panels") {
         return tour::panels(&from, &to, hour);

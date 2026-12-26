@@ -4,15 +4,17 @@ use crate::drive::{wheel_places, Drive, Pilot};
 use crate::fly::{Fly, Wish};
 use crate::input::Input;
 use glam::{DVec2, DVec3, Vec3};
+use sim::Gaze;
 use render::air::{AirLayer, SprayWheel, WheelSpray};
 use render::ground::{FarMap, GroundLayer, Study};
 use render::land::LandLayer;
+use render::traffic::{Car, TrafficLayer, Watch};
 use render::truck::{Pose, TruckLayer};
 use render::{sun_at, Air, Camera, FrameState, Gpu, Headlamps, Layer, Renderer, Settings, Shade};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use world::Land;
+use world::{Land, REAL_HEIGHT};
 
 /// Metres between samples of both shade maps, and how far the player may be from their middle.
 const SHADE_STEPS: [f64; 2] = [12., 64.];
@@ -119,13 +121,18 @@ pub struct Stage {
     pub study: Study,
     /// Whether trees, houses and roadworks are drawn.
     pub things_shown: bool,
+    pub traffic_shown: bool,
     ground: GroundLayer,
     things: LandLayer,
     truck: TruckLayer,
+    traffic: TrafficLayer,
+    cars: Vec<Car>,
     dust: AirLayer,
     spray: WheelSpray,
     shader: Shader,
     time: f64,
+    /// Time of the last picture.
+    drawn: f64,
     dirt: f32,
 }
 
@@ -143,6 +150,7 @@ impl Stage {
         let ground = GroundLayer::new(&renderer.core, land.clone());
         let things = LandLayer::new(&renderer.core, land.clone(), &ground.scans, Path::new(PLANTS));
         let truck = TruckLayer::new(&renderer.core)?;
+        let traffic = TrafficLayer::new(&renderer.core)?;
         let dust = AirLayer::new(&renderer.core);
         let mut drive = Drive::new(land.clone(), from, 1);
         // The nose points to where the road leads.
@@ -153,7 +161,8 @@ impl Stage {
             }
         }
         let shader = Shader::new(ground.map.clone());
-        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, deck: 0., study: Study::Land, things_shown: true, ground, things, truck, dust, spray: WheelSpray::default(), shader, time: 0., dirt: 0.25 };
+        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, ground, things, truck, traffic, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25 };
+        stage.drive.open_road(hour);
         stage.settle();
         Ok(stage)
     }
@@ -177,6 +186,21 @@ impl Stage {
         self.things.resident()
     }
 
+    /// Vehicles on the road, and those in the picture.
+    pub fn vehicles(&self) -> (usize, usize) {
+        (self.cars.iter().filter(|c| c.here).count(), self.traffic.seen)
+    }
+
+    pub fn cars(&self) -> &[Car] {
+        &self.cars
+    }
+
+    /// Metres to a vehicle that the camera has in clear view.
+    pub fn visible(&self, at: DVec3) -> Option<f64> {
+        let gaze = self.drive.flow.as_ref()?.gaze?;
+        (!gaze.misses(&self.drive.land, at.x, at.y, at.z)).then(|| at.distance(DVec3::new(gaze.eye.x, gaze.eye.y, gaze.eye.z)))
+    }
+
     pub fn missing(&self) -> usize {
         self.ground.resident().1
     }
@@ -184,6 +208,7 @@ impl Stage {
     /// Lets time pass under the player's hands.
     pub fn advance(&mut self, dt: f64, input: &mut Input) {
         let mut recovered = false;
+        self.drive.horn = input.horn();
         self.drive.advance(dt, || {
             let recover = input.tick_recovery();
             recovered |= recover;
@@ -242,6 +267,12 @@ impl Stage {
         let speed = fly.speed;
         *fly = Fly::new(eye, Vec3::NEG_Z);
         (fly.yaw, fly.pitch, fly.fov, fly.speed) = (yaw, pitch, fov, speed);
+    }
+
+    /// Points the free camera at something.
+    pub fn look_at(&mut self, eye: DVec3, target: DVec3) {
+        let to = (target - eye).as_vec3().normalize();
+        self.look_from(eye, to.x.atan2(-to.z), to.y.asin(), 50.);
     }
 
     /// Height of the ground, or of a lake.
@@ -346,6 +377,23 @@ impl Stage {
         }
     }
 
+    /// Tells the other drivers about the player and the camera, and has the picture follow them.
+    fn mind_traffic(&mut self, eye: DVec3, forward: Vec3, fov: f32, aspect: f32) {
+        let up = (fov.to_radians() / 2.).tan();
+        // From the middle of the picture to its corners, and a little more for a camera that turns.
+        let edge = f64::from((up.hypot(up * aspect)).atan() + 0.12).cos();
+        let v = |p: DVec3| world::Vec3 { x: p.x, y: p.y, z: p.z };
+        let gaze = Gaze { eye: v(eye), forward: v(forward.as_dvec3()), edge };
+        let flying = self.fly.is_some();
+        let slippery = ((self.drive.at().y * REAL_HEIGHT - f64::from(self.sky.snow)) / 300.).clamp(0., 0.7) as f32;
+        self.drive.attend(self.hour, slippery, flying.then_some((eye.x, eye.z)), gaze);
+        self.drive.others(eye, &mut self.cars);
+        let own = (!flying).then(|| self.drive.shown().0);
+        let dt = (self.time - self.drawn).clamp(0., 0.1) as f32;
+        self.drawn = self.time;
+        self.traffic.follow(&self.cars, &Watch { eye, own, cuts: self.drive.cuts, now: self.time, dt }, &mut self.dust);
+    }
+
     pub fn draw(&mut self, target: &wgpu::TextureView, size: [u32; 2], dt: f64) {
         let (at, turn, _) = self.drive.shown();
         let (eye, forward, fov) = match &self.fly {
@@ -353,6 +401,7 @@ impl Stage {
             None => (self.camera.eye, self.camera.forward, self.camera.fov),
         };
         let focus = if self.fly.is_some() { eye } else { at };
+        self.mind_traffic(eye, forward, fov, size[0] as f32 / size[1] as f32);
         let shade = self.shader.update(&self.renderer, focus, self.hour, false);
         // Fog lies on the lowest ground around.
         let map = &self.ground.map;
@@ -387,6 +436,9 @@ impl Stage {
         self.ground.study = self.study;
         let mut layers: Vec<&mut dyn Layer> = vec![&mut self.truck];
         if self.things_shown && self.study == Study::Land {
+            if self.traffic_shown {
+                layers.push(&mut self.traffic);
+            }
             layers.push(&mut self.things);
         }
         layers.push(&mut self.ground);

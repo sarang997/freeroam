@@ -22,7 +22,7 @@ pub struct Lamp {
     pub reach: f32,
     /// Direction of the beam, or zero for a lamp that shines all around.
     pub toward: Vec3,
-    /// Cosine of the half angle at which a beam ends.
+    /// How narrow a beam is. The player's own have 4.2.
     pub edge: f32,
 }
 
@@ -113,6 +113,11 @@ impl LightGrid {
             }
             for j in range(z) {
                 for i in range(x) {
+                    let to = Vec3::new((i as f32 + 0.5) * CELL - x, 0., (j as f32 + 0.5) * CELL - z);
+                    // Nothing behind a beam sees it.
+                    if lamp.toward != Vec3::ZERO && to.dot(lamp.toward) < -CELL * 0.71 {
+                        continue;
+                    }
                     let nearest = Vec3::new(
                         x.clamp(i as f32 * CELL, (i + 1) as f32 * CELL) - x,
                         0.,

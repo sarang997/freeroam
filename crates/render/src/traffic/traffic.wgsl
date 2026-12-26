@@ -1,0 +1,71 @@
+struct Part { x: vec4f, y: vec4f, z: vec4f, paint: vec4f, lamps: vec4f, more: vec4f }
+@group(1) @binding(0) var<storage, read> parts: array<Part>;
+@group(1) @binding(1) var atlas: texture_2d_array<f32>;
+
+struct Out {
+    @builtin(position) clip: vec4f,
+    @location(0) rel: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) tint: vec4f,
+    @location(4) own: vec3f,
+    @location(5) finish: vec2f,
+    @location(6) @interpolate(flat) kind: u32,
+    @location(7) @interpolate(flat) part: u32,
+}
+@vertex fn vertex(@location(0) p: vec3f, @location(1) n: vec4f, @location(2) uv: vec2f, @location(3) tint: vec4f, @location(4) material: u32, @builtin(instance_index) i: u32) -> Out {
+    let m = parts[i];
+    let q = vec4f(p, 1.);
+    let rel = vec3f(dot(m.x, q), dot(m.y, q), dot(m.z, q));
+    // The fourth byte holds what rounding took from the other three.
+    let extra = u32(i32(round(n.w * 127.)) & 255);
+    let fine = n.xyz + (vec3f(f32(extra & 7u) - 3.5, f32((extra >> 3u) & 7u) - 3.5, (f32(extra >> 6u) - 1.5) * 2.) / 8.) / 127.;
+    let normal = normalize(vec3f(dot(m.x.xyz, fine), dot(m.y.xyz, fine), dot(m.z.xyz, fine)));
+    let b = vec4u(material & 255u, (material >> 8u) & 255u, (material >> 16u) & 255u, material >> 24u);
+    return Out(f.clip_from_rel * vec4f(rel, 1.), rel, normal, uv, tint, p, vec2f(f32(b.x) / 255., select(f32(b.y) / 255., f32(b.y), b.z == 2u)), b.z, i);
+}
+
+fn shaded(v: Out) -> vec4f {
+    let part = parts[v.part];
+    let picture = textureSample(atlas, smooth_clamp, v.uv, 0).rgb;
+    let base = pow(v.tint.rgb, vec3f(2.2)) * picture;
+    let wheel = part.more.y > 0.5;
+    let glass = v.kind == 3u;
+    let lamp = v.kind == 2u;
+    // Dust gathers low down and in sheltered corners, and is wiped off windows.
+    let patches = noise(v.own.xz * 0.31 + v.own.y * 0.23 + part.paint.w).x;
+    let low = 1. - smoothstep(0.2, 1.7, v.own.y);
+    var film = clamp((low * low * 0.6 + (1. - v.tint.a) * 0.3 + 0.05) * (patches * 0.8 + 0.5) * part.paint.w, 0., 0.8);
+    if wheel { film = part.paint.w * 0.35 * (patches * 0.5 + 0.75); }
+    if glass { film *= 0.25; }
+    if lamp { film = 0.; }
+    let clean = select(base, base * part.paint.rgb, v.kind == 1u);
+    var s = surface(v.rel, normalize(v.normal), mix(clean, vec3f(0.235, 0.195, 0.145), film), mix(v.finish.x, 0.95, film));
+    s.metal = select(v.finish.y * (1. - film), 0., lamp || glass);
+    s.open = v.tint.a;
+    if lamp {
+        let circuit = u32(v.finish.y) & 3u;
+        // The left is toward +X. Indicators and reversing lamps are the third and fourth circuit.
+        let amber = select(part.lamps.w, part.lamps.z, v.own.x > 0.);
+        s.glow = base * select(select(0.02, amber, circuit == 3u), select(part.lamps.y, part.lamps.x, circuit == 0u), circuit < 2u);
+    }
+    if f.ground.x > 0. { s = soaked(s, f.ground.x, film); }
+    var colour = lit(s);
+    let far = dot(v.rel, v.rel);
+    if (v.kind == 1u || glass) && far < 22500. {
+        // Lacquer and windows mirror the sky.
+        let eye = -normalize(v.rel);
+        let nv = saturate1(dot(s.normal, eye));
+        let gloss = (0.04 + 0.96 * pow(1. - nv, 5.)) * (1. - film) * v.tint.a * (1. - smoothstep(14400., 22500., far));
+        colour = colour * (1. - gloss) + mirrored(reflect(-eye, s.normal), select(0.08, 0.03, glass)) * gloss * hills(v.rel).y;
+    }
+    return finish(colour, v.rel);
+}
+@fragment fn fragment(v: Out) -> @location(0) vec4f { return shaded(v); }
+@fragment fn fading_fragment(v: Out) -> @location(0) vec4f {
+    let colour = shaded(v);
+    let fade = parts[v.part].more.x;
+    let d = dither(v.clip.xy);
+    if select(d < 1. + fade, d >= fade, fade >= 0.) { discard; }
+    return colour;
+}

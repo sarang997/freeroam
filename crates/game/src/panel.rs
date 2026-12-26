@@ -272,7 +272,7 @@ impl Panel {
             ui.label(R::new(format!("{:>3.0} km/h", stage.drive.speed().abs() * 3.6)).color(MINT).monospace().size(17.));
             ui.label(tag(&format!("GEAR {gear}{}", if info.low_range { "  LOW" } else { "" })));
             ui.separator();
-            ui.label(small("WASD drive    Space handbrake    Z low range    R hold to recover    C camera    F fly"));
+            ui.label(small("WASD drive    Space handbrake    Z low range    R hold to recover    T horn    C camera    F fly"));
         }
         ui.separator();
         ui.label(small("H hide"));

@@ -2,9 +2,10 @@
 //! needs from it in world coordinates.
 use crate::camera::Surroundings;
 use glam::{DVec3, Quat, Vec3};
-use sim::{ControlInput, FixedClock, Roaming, SimWorld, Supply, Truck, TruckPose, STATIC_LENGTH, WHEEL_POSITIONS};
+use render::traffic::{Car, WHEELS};
+use sim::{ControlInput, FixedClock, Gaze, Mode, RoadRobot, RoadTraffic, Roaming, SimWorld, Supply, Truck, TruckPose, STATIC_LENGTH, WHEEL_POSITIONS};
 use std::sync::Arc;
-use world::{Land, RoadNet, SpawnPad, ROAD_STEP};
+use world::{smoothstep, Land, RoadNet, SpawnPad, REAL_HEIGHT, ROAD_STEP};
 
 const TRUCK: &str = "0";
 
@@ -16,8 +17,24 @@ struct Moment {
     pose: TruckPose,
 }
 
+/// Where one of the other vehicles is at the end of a tick.
+#[derive(Clone, Copy, Debug, Default)]
+struct Spot {
+    at: DVec3,
+    turn: Quat,
+    jumps: u32,
+}
+
 pub struct Drive {
     pub sim: SimWorld,
+    /// Everyone else on the road, once it has been opened to them.
+    pub flow: Option<RoadTraffic>,
+    /// Whether the player sounds the horn.
+    pub horn: bool,
+    /// Goes up when all of the traffic has been put somewhere at once.
+    pub cuts: u32,
+    gathered: (f64, f64),
+    spots: [Vec<Spot>; 2],
     pub land: Arc<Land>,
     roaming: Roaming,
     clock: FixedClock,
@@ -45,7 +62,87 @@ impl Drive {
         let (roaming, mut sim) = Roaming::new(land.clone(), start, Supply::Background);
         sim.add_truck(TRUCK, None);
         let now = moment(&sim);
-        Self { sim, land, roaming, clock: FixedClock::new(sim::MAX_CATCH_UP_STEPS), before: now, now }
+        Self { sim, flow: None, horn: false, cuts: 0, gathered: (0., 0.), spots: Default::default(), land, roaming, clock: FixedClock::new(sim::MAX_CATCH_UP_STEPS), before: now, now }
+    }
+
+    /// Lets other vehicles onto the roads.
+    pub fn open_road(&mut self, hour: f32) {
+        let mut flow = RoadTraffic::new(self.land.clone(), &mut self.sim);
+        flow.bustle = bustle(hour.into(), self.now.at.y);
+        self.flow = Some(flow);
+        self.gather();
+    }
+
+    /// Fills the roads around the place that is looked at.
+    fn gather(&mut self) {
+        let Some(flow) = &mut self.flow else { return };
+        let (x, z) = flow.focus.unwrap_or((self.now.at.x, self.now.at.z));
+        flow.settle(&mut self.sim, x, z);
+        self.gathered = (x, z);
+        self.cuts += 1;
+        self.note_spots();
+        self.spots[0] = self.spots[1].clone();
+    }
+
+    /// Tells drivers what the hour and the weather are like, and where somebody looks from. `focus` is where the free
+    /// camera is. `slippery` runs from 0 to 1.
+    pub fn attend(&mut self, hour: f32, slippery: f32, focus: Option<(f64, f64)>, gaze: Gaze) {
+        let altitude = self.land.height_at(gaze.eye.x, gaze.eye.z, &[]);
+        let Some(flow) = &mut self.flow else { return };
+        flow.bustle = bustle(hour.into(), altitude);
+        flow.grip = 1. - 0.45 * f64::from(slippery);
+        flow.focus = focus;
+        flow.gaze = Some(gaze);
+        let (x, z) = focus.unwrap_or((self.now.at.x, self.now.at.z));
+        if (x - self.gathered.0).hypot(z - self.gathered.1) > 400. {
+            self.gather();
+        }
+        self.gathered = (x, z);
+    }
+
+    fn note_spots(&mut self) {
+        self.spots.swap(0, 1);
+        let (Some(flow), (ox, oz)) = (&self.flow, self.sim.origin) else { return };
+        self.spots[1].clear();
+        self.spots[1].extend(flow.vehicles.iter().map(|v| Spot { at: DVec3::new(v.position.x + ox, v.position.y, v.position.z + oz), turn: quat(v.rotation), jumps: v.jumps }));
+    }
+
+    /// Everyone else on the road as the picture needs them, between the last two ticks. `eye` is where it is taken from.
+    pub fn others(&self, eye: DVec3, out: &mut Vec<Car>) {
+        out.clear();
+        let Some(flow) = &self.flow else { return };
+        let t = self.clock.alpha();
+        for (i, v) in flow.vehicles.iter().enumerate() {
+            let (a, b) = (&self.spots[0][i], &self.spots[1][i]);
+            let (at, turn) = if a.jumps == b.jumps { (a.at.lerp(b.at, t), a.turn.slerp(b.turn, t as f32)) } else { (b.at, b.turn) };
+            let loose = v.mode() == Mode::Loose;
+            let mut car = Car {
+                here: v.here,
+                name: v.name as usize,
+                at,
+                turn,
+                speed: v.speed() as f32,
+                acceleration: v.acceleration as f32,
+                jumps: v.jumps,
+                struck: loose,
+                flash: v.flash as f32,
+                signal: v.signal(),
+                size: [v.kind.width, v.kind.height, v.kind.length].map(|v| v as f32),
+                wheelbase: v.kind.wheelbase as f32,
+                ground: [0.; 6],
+            };
+            // Each wheel follows the ground that the player's own wheels feel, while it is near enough to be seen.
+            let (x, z) = (at.x - self.sim.origin.0, at.z - self.sim.origin.1);
+            if v.here && !loose && at.distance_squared(eye) < 140. * 140. && x.abs().max(z.abs()) < 180. {
+                for (up, place) in car.ground.iter_mut().zip(WHEELS[car.name].places) {
+                    let p = turn * Vec3::new(place[0], 0., place[1]);
+                    let off = self.sim.map.height_at(x + f64::from(p.x), z + f64::from(p.z)) - at.y - f64::from(p.y);
+                    // On a bridge the ground is far below.
+                    *up = if off.abs() < 0.3 { (off as f32).clamp(-0.12, 0.12) } else { 0. };
+                }
+            }
+            out.push(car);
+        }
     }
 
     pub fn truck(&self) -> &Truck {
@@ -55,12 +152,25 @@ impl Drive {
     /// Exactly one tick.
     pub fn step(&mut self, input: ControlInput) {
         self.sim.begin_step(&[(TRUCK, input)]);
+        if let Some(flow) = &mut self.flow {
+            if self.horn && self.sim.tick % 15 == 0 {
+                flow.hear(self.now.at.x, self.now.at.z);
+            }
+            flow.drive(&mut self.sim);
+        }
         let p = self.truck().position(&self.sim.physics);
         if let Some((dx, dz)) = self.roaming.follow(&mut self.sim, p.x, p.z) {
             let SimWorld { trucks, physics, .. } = &mut self.sim;
             trucks[0].rebase(physics, dx, dz);
+            if let Some(flow) = &mut self.flow {
+                flow.rebase(&mut self.sim, dx, dz);
+            }
         }
         self.sim.finish_step();
+        if let Some(flow) = &mut self.flow {
+            flow.after_step(&mut self.sim);
+        }
+        self.note_spots();
         self.before = self.now;
         self.now = moment(&self.sim);
     }
@@ -87,6 +197,10 @@ impl Drive {
             let pad = net.pad(on.road, i, if nose.x * line.hx[i] + nose.z * line.hz[i] < 0. { -1 } else { 1 });
             SpawnPad { x: pad.x - self.sim.origin.0, z: pad.z - self.sim.origin.1, yaw: pad.yaw }
         });
+        if let (Some(flow), Some(p)) = (&mut self.flow, pad) {
+            let (ox, oz) = self.sim.origin;
+            flow.make_way(&mut self.sim, p.x + ox, p.z + oz, 9.);
+        }
         let SimWorld { trucks, map, physics, .. } = &mut self.sim;
         trucks[0].recover(map, physics, pad);
         self.now = moment(&self.sim);
@@ -126,6 +240,12 @@ impl Drive {
     }
 }
 
+/// How busy an hour is, from 0 to 1. Roads empty after dark, and nobody crosses the high passes at night.
+fn bustle(hour: f64, y: f64) -> f64 {
+    let awake = smoothstep(4.5, 8., hour) * smoothstep(23.5, 20., hour);
+    (0.3 + 0.7 * awake) * (1. - 0.7 * (1. - awake) * smoothstep(2600., 3300., y * REAL_HEIGHT))
+}
+
 pub fn wheel_places() -> [[f32; 2]; 4] {
     WHEEL_POSITIONS.map(|p| [p.x as f32, p.z as f32])
 }
@@ -147,13 +267,17 @@ pub struct Pilot {
     way: Vec<(f64, f64)>,
     next: usize,
     pub pace: f32,
+    /// Takes over where there is traffic to mind.
+    robot: RoadRobot,
+    minds: bool,
 }
 
 impl Pilot {
-    pub fn new(land: &Land, from: (f64, f64), to: (f64, f64), pace: f32) -> Option<Self> {
+    pub fn new(land: &Arc<Land>, from: (f64, f64), to: (f64, f64), pace: f32) -> Option<Self> {
         let net = RoadNet::new(land);
         let sample = |p: (f64, f64)| net.nearest(p.0, p.1, 1500., None).map(|on| world::RoadSample { road: on.road, sample: (on.s / ROAD_STEP) as usize });
         let legs = net.route(sample(from)?, sample(to)?)?;
+        let robot = RoadRobot::with(land.clone(), legs.clone(), pace.into(), 3.4);
         let mut way = vec![];
         for leg in legs {
             let line = &land.roads[leg.road];
@@ -170,12 +294,12 @@ impl Pilot {
                 (leg.to..=leg.from).rev().for_each(&mut push);
             }
         }
-        Some(Self { way, next: 0, pace })
+        Some(Self { way, next: 0, pace, robot, minds: false })
     }
 
     /// Metres that are left, roughly.
     pub fn left(&self) -> f64 {
-        (self.way.len() - self.next) as f64 * ROAD_STEP
+        if self.minds { self.robot.left() } else { (self.way.len() - self.next) as f64 * ROAD_STEP }
     }
     pub fn heading(&self) -> (f64, f64) {
         let (a, b) = (self.way[0], self.way[8.min(self.way.len() - 1)]);
@@ -183,6 +307,10 @@ impl Pilot {
     }
 
     pub fn steer(&mut self, drive: &Drive) -> ControlInput {
+        if let Some(flow) = &drive.flow {
+            self.minds = true;
+            return self.robot.drive(&drive.sim, Some(flow));
+        }
         let at = drive.at();
         let off = |p: &(f64, f64)| (p.0 - at.x).hypot(p.1 - at.z);
         while self.next + 1 < self.way.len() && off(&self.way[self.next + 1]) <= off(&self.way[self.next]) {
@@ -292,5 +420,135 @@ mod tests {
             }
         }
         panic!("{:.0} of {whole:.0} m are left, stuck {stuck}, at {}", pilot.left(), d.at());
+    }
+
+    fn towards(at: DVec3, forward: Vec3) -> Gaze {
+        let v = |p: DVec3| world::Vec3 { x: p.x, y: p.y, z: p.z };
+        Gaze { eye: v(at), forward: v(forward.as_dvec3().normalize()), edge: 0.6 }
+    }
+
+    /// Seconds of work of this thread, which other programs do not disturb.
+    fn worked() -> f64 {
+        unsafe extern "C" {
+            fn clock_gettime_nsec_np(id: u32) -> u64;
+        }
+        // SAFETY: 16 is CLOCK_THREAD_CPUTIME_ID, and the call only returns a number.
+        unsafe { clock_gettime_nsec_np(16) as f64 / 1e9 }
+    }
+
+    /// Watches who comes and goes, and returns how many did and how near the nearest was that could be seen.
+    fn watch(d: &Drive, before: &mut Vec<Car>, now: &mut Vec<Car>, gaze: &Gaze) -> (usize, f64) {
+        let eye = DVec3::new(gaze.eye.x, gaze.eye.y, gaze.eye.z);
+        d.others(eye, now);
+        let (mut changes, mut nearest) = (0, f64::MAX);
+        for (a, b) in before.iter().zip(now.iter()).filter(|(a, b)| a.here != b.here || a.jumps != b.jumps) {
+            changes += 1;
+            for c in [a, b].into_iter().filter(|c| c.here && !gaze.misses(&d.land, c.at.x, c.at.y, c.at.z)) {
+                nearest = nearest.min(c.at.distance(eye));
+            }
+        }
+        std::mem::swap(before, now);
+        (changes, nearest)
+    }
+
+    #[test]
+    fn traffic_shares_the_road_with_the_truck() {
+        let land = land();
+        let mut pilot = Pilot::new(&land, KULLU, MANALI, 14.).expect("a route");
+        let (hx, hz) = pilot.heading();
+        let mut d = Drive::new(land.clone(), KULLU, 1);
+        if d.turn().mul_vec3(Vec3::Z).dot(Vec3::new(hx as f32, 0., hz as f32)) < 0. {
+            d = Drive::new(land.clone(), KULLU, -1);
+        }
+        d.open_road(11.);
+        let (mut before, mut now) = (vec![], vec![]);
+        let (mut changes, mut nearest, mut hits, mut far, mut around) = (0, f64::MAX, 0, 0., 0);
+        let mut costs = vec![];
+        let ticks = 60 * 150;
+        for _ in 0..ticks {
+            let c = pilot.steer(&d);
+            let forward = d.turn() * Vec3::Z;
+            let gaze = towards(d.at() - forward.as_dvec3() * 6.4 + DVec3::Y * 2.3, forward);
+            let begun = worked();
+            d.attend(11., 0., None, gaze);
+            d.step(c);
+            costs.push((worked() - begun) * 1000.);
+            let (n, near) = watch(&d, &mut before, &mut now, &gaze);
+            (changes, nearest) = (changes + n, nearest.min(near));
+            around += before.iter().filter(|c| c.here).count();
+            hits += before.iter().filter(|c| c.here && c.struck).count();
+            far += f64::from(d.speed()) / 60.;
+        }
+        costs.sort_by(f64::total_cmp);
+        let at = |part: f64| costs[(costs.len() as f64 * part) as usize];
+        println!("{far:.0} m among {} vehicles; {changes} came or went, nearest in view {nearest:.0} m; {hits} ticks with a struck one; step p50 {:.2} p99 {:.2} worst {:.2} ms", around / ticks, at(0.5), at(0.99), at(0.9999));
+        assert!(far > 500. && around / ticks > 15 && changes > 10);
+        assert!(nearest > 500., "somebody came or went {nearest:.0} m away");
+        assert_eq!(hits, 0);
+    }
+
+    #[test]
+    fn ramming_hurts_both() {
+        let land = land();
+        let mut pilot = Pilot::new(&land, KULLU, MANALI, 19.).expect("a route");
+        let (hx, hz) = pilot.heading();
+        let mut d = Drive::new(land.clone(), KULLU, 1);
+        if d.turn().mul_vec3(Vec3::Z).dot(Vec3::new(hx as f32, 0., hz as f32)) < 0. {
+            d = Drive::new(land.clone(), KULLU, -1);
+        }
+        d.open_road(11.);
+        let (mut jolt, mut struck, mut pushed) = (0f32, None, 0f64);
+        for tick in 0..60 * 90 {
+            // Someone who looks at nothing but the road.
+            let c = pilot.robot.drive(&d.sim, None);
+            let last = d.velocity();
+            d.step(c);
+            assert!(d.at().is_finite());
+            let Some(flow) = &d.flow else { unreachable!() };
+            let hit = flow.vehicles.iter().position(|v| v.here && v.mode() == Mode::Loose);
+            if struck.is_none() {
+                jolt = jolt.max((d.velocity() - last).length());
+                struck = hit.map(|i| (i, tick, d.spots[0][i].at));
+            }
+            if let Some((i, since, at)) = struck {
+                jolt = jolt.max((d.velocity() - last).length());
+                pushed = pushed.max(d.spots[1][i].at.distance(at));
+                if tick > since + 120 {
+                    break;
+                }
+            }
+        }
+        println!("ramming: {struck:?}, jolt {jolt:.2} m/s in a tick, pushed {pushed:.2} m");
+        assert!(struck.is_some() && jolt > 0.5 && pushed > 0.3);
+    }
+
+    #[test]
+    fn traffic_follows_the_free_camera() {
+        let land = land();
+        let mut d = Drive::new(land.clone(), KULLU, 1);
+        d.open_road(11.);
+        let (mut before, mut now) = (vec![], vec![]);
+        let (mut changes, mut nearest, mut least) = (0, f64::MAX, usize::MAX);
+        let mut costs = vec![];
+        let way = DVec3::new(MANALI.0 - KULLU.0, 0., MANALI.1 - KULLU.1).normalize();
+        for tick in 0..60 * 60 {
+            let mut eye = DVec3::new(KULLU.0, 0., KULLU.1) + way * (f64::from(tick) * 45. / 60.);
+            eye.y = land.height_at(eye.x, eye.z, &[]) + 90.;
+            let gaze = towards(eye, (way.as_vec3() - Vec3::Y * 0.25).normalize());
+            let begun = worked();
+            d.attend(11., 0., Some((eye.x, eye.z)), gaze);
+            d.step(ControlInput { handbrake: true, ..sim::NEUTRAL_INPUT });
+            costs.push((worked() - begun) * 1000.);
+            let (n, near) = watch(&d, &mut before, &mut now, &gaze);
+            (changes, nearest) = (changes + n, nearest.min(near));
+            if tick > 300 {
+                least = least.min(before.iter().filter(|c| c.here).count());
+            }
+        }
+        costs.sort_by(f64::total_cmp);
+        let at = |part: f64| costs[(costs.len() as f64 * part) as usize];
+        println!("flying: {changes} came or went, nearest in view {nearest:.0} m, at least {least} around; step p50 {:.2} p99 {:.2} worst {:.2} ms", at(0.5), at(0.99), at(0.9999));
+        assert!(least > 8 && changes > 20);
+        assert!(nearest > 500., "somebody came or went {nearest:.0} m away");
     }
 }

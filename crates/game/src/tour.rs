@@ -1,5 +1,6 @@
 //! Drives the road without a window, always in the same way, takes pictures and measures.
 use crate::fly::Wish;
+use crate::input::Input;
 use crate::stage::{pilot, Stage};
 use render::{Capture, Gpu, PassTimes, Settings, CAPTURE, PASSES};
 use std::path::Path;
@@ -16,6 +17,10 @@ pub struct Tour {
     pub size: [u32; 2],
     /// Flies up the valley with the free camera instead of following the truck.
     pub air: bool,
+    /// Leaves out all other vehicles, to see what they cost.
+    pub empty: bool,
+    /// Draws them only half of the time, and compares.
+    pub compare: bool,
     /// Folder for 40 pictures that follow closely on each other, to see what jumps. Empty for none.
     pub burst: String,
     /// Frames for which the free camera rises before it flies on.
@@ -33,6 +38,9 @@ pub fn run(tour: &Tour) -> anyhow::Result<()> {
     let start = Instant::now();
     let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), &tour.from, &tour.to, tour.hour)?;
     println!("ready after {:.1} s on {}", start.elapsed().as_secs_f32(), handle.name);
+    if tour.empty {
+        stage.drive.flow = None;
+    }
     stage.renderer.measure_every(1);
     let mut pilot = pilot(&stage, &tour.to, 14.).ok_or_else(|| anyhow::anyhow!("no road leads there"))?;
     let shot = Capture::new(&handle.device, tour.size);
@@ -49,12 +57,18 @@ pub fn run(tour: &Tour) -> anyhow::Result<()> {
         stage.toggle_fly();
     }
     let ticks = (tour.seconds * 60.) as u32;
+    // Milliseconds of graphics and of drawing, without vehicles and with them. A few frames after a change belong to neither.
+    let mut sides: [[Vec<f32>; 2]; 2] = Default::default();
+    const BLOCK: u32 = 40;
     let mut last = Instant::now();
     let mut held = std::collections::VecDeque::new();
+    // Vehicles that came or went, and the nearest that could be seen doing so.
+    let (mut before, mut changes, mut nearest, mut most, mut crowd) = (vec![], 0, f64::MAX, 0, 0);
     for tick in 0..ticks {
         if pilot.left() < 30. {
             break;
         }
+        stage.traffic_shown = !tour.compare || (tick / BLOCK) % 2 == 1;
         let begun = Instant::now();
         stage.follow_road(&mut pilot);
         if tour.air {
@@ -71,7 +85,23 @@ pub fn run(tour: &Tour) -> anyhow::Result<()> {
             stage.glide(Wish { go, yaw: 0., pitch, boost: tick < tour.climb || (700..1420).contains(&tick) }, 1. / 60.);
         }
         stage.draw(&shot.view, shot.size, 1. / 60.);
-        work.push(begun.elapsed().as_secs_f32() * 1000.);
+        let spent = begun.elapsed().as_secs_f32() * 1000.;
+        let cars = stage.cars().to_vec();
+        let (all, seen) = stage.vehicles();
+        (most, crowd) = (most.max(seen), crowd + all);
+        for (a, b) in before.iter().zip(&cars) {
+            let (a, b): (&render::traffic::Car, &render::traffic::Car) = (a, b);
+            if a.here != b.here || a.jumps != b.jumps {
+                changes += 1;
+                for c in [a, b].into_iter().filter(|c| c.here) {
+                    if let Some(d) = stage.visible(c.at) {
+                        nearest = nearest.min(d);
+                    }
+                }
+            }
+        }
+        before = cars;
+        work.push(spent);
         missing = missing.max(stage.missing());
         // Two frames may be under way, as with a real screen.
         held.push_back(handle.queue.submit([]));
@@ -84,6 +114,10 @@ pub fn run(tour: &Tour) -> anyhow::Result<()> {
         if let Some(t) = stage.renderer.times() {
             if rows.last().is_none_or(|l| l.frame != t.frame) {
                 rows.push(t);
+                if tour.compare && tick > 80 && tick % BLOCK > 12 {
+                    sides[(tick / BLOCK) as usize % 2][0].push(t.total);
+                    sides[(tick / BLOCK) as usize % 2][1].push(spent);
+                }
             }
         }
         if !tour.burst.is_empty() && (400..560).contains(&tick) && tick % 4 == 0 {
@@ -101,6 +135,7 @@ pub fn run(tour: &Tour) -> anyhow::Result<()> {
     let skip = 60.min(work.len());
     let (work, whole) = (&mut work[skip..], &mut whole[skip..]);
     println!("{} frames at {:?}, {:.0} m left, at most {missing} sheets late, {:?} plants, blocks and far trees", work.len(), tour.size, pilot.left(), stage.standing());
+    println!("{:.0} vehicles around, at most {most} in the picture; {changes} came or went, nearest in view {}", crowd as f32 / ticks as f32, if nearest < f64::MAX { format!("{nearest:.0} m") } else { "none".into() });
     println!("frame     p50 {:.2}  p95 {:.2}  p99 {:.2}  worst {:.2} ms", share(whole, 0.5), share(whole, 0.95), share(whole, 0.99), share(whole, 1.));
     println!("processor p50 {:.2}  p95 {:.2}  p99 {:.2}  worst {:.2} ms", share(work, 0.5), share(work, 0.95), share(work, 0.99), share(work, 1.));
     let mut total: Vec<f32> = rows.iter().map(|t| t.total).collect();
@@ -110,6 +145,52 @@ pub fn run(tour: &Tour) -> anyhow::Result<()> {
         print!(" {name} {:.2}", share(&mut v, 0.5));
     }
     println!();
+    if tour.compare {
+        for (what, k) in [("graphics ", 0), ("processor", 1)] {
+            let [without, with] = [0, 1].map(|s| share(&mut sides[s][k].clone(), 0.5));
+            println!("{what} {without:.2} ms without vehicles drawn, {with:.2} with: {:+.2}", with - without);
+        }
+    }
+    Ok(())
+}
+
+/// Pictures of the vehicles from close by: one of each kind, from in front and from behind.
+pub fn portraits(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), from, to, hour)?;
+    let shot = Capture::new(&handle.device, [1280, 720]);
+    let mut input = Input::default();
+    input.press(winit::keyboard::KeyCode::Space, false);
+    let mut settle = |stage: &mut Stage, frames: u32, aim: &dyn Fn(&mut Stage)| {
+        for _ in 0..frames {
+            stage.advance(1. / 60., &mut input);
+            aim(stage);
+            stage.draw(&shot.view, shot.size, 1. / 60.);
+            handle.device.poll(wgpu::Maintain::Wait);
+        }
+    };
+    settle(&mut stage, 120, &|_| {});
+    for (kind, name) in ["bus", "lorry", "jeep", "car", "pickup", "bike"].into_iter().enumerate() {
+        for (side, view) in [(1f32, "front"), (-1., "back")] {
+            let at = stage.drive.at();
+            let near = |c: &(usize, &render::traffic::Car)| c.1.at.distance_squared(at);
+            let Some(who) = stage.cars().iter().enumerate().filter(|(_, c)| c.here && c.name == kind && c.speed > 3.).min_by(|a, b| near(a).total_cmp(&near(b))).map(|c| c.0) else {
+                println!("no {name} drives here");
+                continue;
+            };
+            settle(&mut stage, 90, &|stage| {
+                let car = stage.cars()[who];
+                let long = car.size[2] * 0.5 + 3.2;
+                let from = car.at + (car.turn * glam::Vec3::new(car.size[0] + 1.3, car.size[1] * 0.45 + 0.7, side * long)).as_dvec3();
+                stage.look_at(from, car.at + glam::DVec3::Y * f64::from(car.size[1]) * 0.42);
+            });
+            let file = format!("out/preview/ride_{name}_{view}.png");
+            shot.save(&handle, Path::new(&file))?;
+            let c = stage.cars()[who];
+            println!("{file}: {:.0} km/h, {:.1} m/s2, signal {:?}", c.speed * 3.6, c.acceleration, c.signal);
+        }
+    }
     Ok(())
 }
 

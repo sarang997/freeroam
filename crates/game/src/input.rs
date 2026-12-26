@@ -45,7 +45,7 @@ fn drives(key: KeyCode) -> bool {
             | KeyS
             | KeyD
             | KeyR
-            | KeyH
+            | KeyT
             | Space
             | ArrowUp
             | ArrowDown
@@ -74,7 +74,7 @@ impl Input {
         }
         if drives(key) {
             self.held.insert(key);
-            self.used |= key != KeyCode::KeyH && !self.flying;
+            self.used |= key != KeyCode::KeyT && !self.flying;
             return None;
         }
         let action = action_of(key).filter(|_| !repeat);
@@ -124,9 +124,8 @@ impl Input {
         }
     }
 
-    #[allow(dead_code, reason = "the sound comes later")]
     pub fn horn(&self) -> bool {
-        self.held.contains(&KeyCode::KeyH)
+        self.held.contains(&KeyCode::KeyT)
     }
 
     pub fn handbrake(&self) -> bool {

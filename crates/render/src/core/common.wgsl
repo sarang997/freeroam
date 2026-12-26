@@ -274,9 +274,20 @@ fn lamplight(s: Surface, v: vec3f, f0: vec3f) -> vec3f {
         let far = length(to);
         if far >= lamp.reach { continue; }
         let l = to / max(far, 0.01);
-        let fade = square(1. - square(square(far / lamp.reach))) / (1. + far * far * 0.12);
-        let cone = mix(1., smoothstep(lamp.edge, mix(lamp.edge, 1., 0.35), dot(-l, lamp.toward)), lamp.beam);
-        let power = lamp.colour * fade * cone;
+        let ends = square(1. - square(square(far / lamp.reach)));
+        if lamp.beam > 0.5 {
+            // The headlamps of others have the shape of the player's own.
+            let ahead = -dot(to, lamp.toward);
+            if ahead < 0.4 { continue; }
+            let side = (to.z * lamp.toward.x - to.x * lamp.toward.z) / ahead;
+            let rise = (-to.y - ahead * lamp.toward.y) / ahead;
+            let spread = exp(-lamp.edge * side * side) * (smoothstep(0.1, -0.035, rise) * 0.94 + smoothstep(0.5, 0., rise) * 0.06) * smoothstep(0.4, 2.2, ahead);
+            let met = saturate1(dot(s.normal, l)) * 0.75 + 0.25;
+            let beam = lamp.colour * ends * spread / (1. + far * far * 0.0055);
+            sum += beam * (met * s.albedo * (1. - s.metal) + specular(s.normal, v, l, max(s.rough, 0.12), f0));
+            continue;
+        }
+        let power = lamp.colour * ends / (1. + far * far * 0.12);
         sum += power * (s.albedo * (1. - s.metal) * (saturate1(dot(s.normal, l)) * 0.85 + 0.15 * s.through) + specular(s.normal, v, l, max(s.rough, 0.12), f0) * PI);
     }
     return sum;

@@ -239,6 +239,31 @@ impl RoadUser {
         self.turn.as_ref().and_then(|t| t.curve.as_ref())
     }
 
+    /// Which of its indicators the driver has on, left and right. Both together are hazard lights.
+    pub fn signal(&self) -> [bool; 2] {
+        if self.broken || self.mode() == Mode::Loose || self.waiting() > 6.0 && self.halt.is_none() && self.turn.is_none() {
+            return [true; 2];
+        }
+        if self.mode() == Mode::Return {
+            return [false, true];
+        }
+        if let Some(turn) = self.turn.as_ref().filter(|t| !t.to.through) {
+            if (turn.a.s - self.along) * self.way() < 45.0 || turn.curve.is_some() {
+                return [turn.to.angle > 0.0, turn.to.angle <= 0.0];
+            }
+        }
+        if let Some(halt) = &self.halt {
+            // Out again to the right once the stop is nearly over.
+            return if halt.arrived { [false, halt.seconds < 2.0] } else { [true, false] };
+        }
+        if self.passing {
+            return [false, self.out > -0.6];
+        }
+        // On its way across to another lane, or back from the wrong side.
+        let drift = self.get(f::DRIFT);
+        [drift > 0.035 && self.speed() > 2.0, drift < -0.035 && self.speed() > 2.0]
+    }
+
     /// Whether it is about to leave its road.
     fn leaves(&self) -> bool {
         self.turn.as_ref().is_some_and(|t| !t.to.through)
@@ -246,6 +271,40 @@ impl RoadUser {
 
     fn is(&self, o: &Being) -> bool {
         o.user == self.being.user
+    }
+}
+
+/// Where somebody looks from, in the world, so that nobody comes or goes before their eyes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gaze {
+    pub eye: Vec3,
+    /// A unit vector, and the cosine of the angle from it beyond which nothing is on screen.
+    pub forward: Vec3,
+    pub edge: f64,
+}
+
+/// Metres at which vehicles may come and go in full view, where they are a few pixels high and fade.
+const FAINT: f64 = 560.0;
+/// Metres at which they may come where nobody can see them.
+const HIDDEN: f64 = 240.0;
+
+impl Gaze {
+    /// Whether a vehicle at a place would be off screen or behind a hill.
+    pub fn misses(&self, land: &Land, x: f64, y: f64, z: f64) -> bool {
+        let (dx, dy, dz) = (x - self.eye.x, y + 2.0 - self.eye.y, z - self.eye.z);
+        let d = (dx * dx + dy * dy + dz * dz).sqrt();
+        // A long vehicle reaches into the picture, or throws its shadow there.
+        if d < 60.0 {
+            return false;
+        }
+        if dx * self.forward.x + dy * self.forward.y + dz * self.forward.z < self.edge * d {
+            return true;
+        }
+        let steps = clamp(d / 14.0, 8.0, 40.0) as i32;
+        (1..steps).any(|k| {
+            let t = f64::from(k) / f64::from(steps);
+            land.height_at(self.eye.x + dx * t, self.eye.z + dz * t, &[]) > self.eye.y + dy * t + 1.0
+        })
     }
 }
 
@@ -278,6 +337,10 @@ pub struct RoadTraffic {
     pub bustle: f64,
     /// Share of dry grip that is left, which makes drivers careful.
     pub grip: f64,
+    /// Place in the world that traffic gathers around, if it is not the first truck.
+    pub focus: Option<(f64, f64)>,
+    /// Whoever looks. Without it, vehicles come and go by distance alone, as in the original.
+    pub gaze: Option<Gaze>,
     scene: Scene,
     /// Seconds for which each of the trucks has stood still.
     stood: Vec<f64>,
@@ -329,6 +392,8 @@ impl RoadTraffic {
             walkers: Vec::with_capacity(48),
             bustle: 1.0,
             grip: 1.0,
+            focus: None,
+            gaze: None,
             scene,
             stood: Vec::with_capacity(8),
             near: Vec::with_capacity(8),
@@ -371,6 +436,15 @@ impl RoadTraffic {
     pub fn clear(&mut self, sim: &mut SimWorld) {
         for v in &mut self.vehicles {
             retire(v, &mut sim.physics);
+        }
+    }
+
+    /// Takes everyone off the road around a place, for somebody who is about to be put there.
+    pub fn make_way(&mut self, sim: &mut SimWorld, x: f64, z: f64, around: f64) {
+        for v in &mut self.vehicles {
+            if v.here && hypot(v.being.x - x, v.being.z - z) < around + v.kind.length / 2.0 {
+                retire(v, &mut sim.physics);
+            }
         }
     }
 
@@ -483,7 +557,8 @@ impl RoadTraffic {
         self.stood.truncate(self.near.len());
         if let (Some(&focus), 0) = (self.near.first(), self.scene.tick % 6) {
             let (ox, oz) = sim.origin;
-            self.populate(sim, focus.x + ox, focus.z + oz);
+            let (x, z) = self.focus.unwrap_or((focus.x + ox, focus.z + oz));
+            self.populate(sim, x, z);
         }
 
         let Self { vehicles, scene, near, .. } = self;
@@ -532,22 +607,30 @@ impl RoadTraffic {
             self.refresh(x, z);
         }
         let (ox, oz) = sim.origin;
+        let (gaze, land) = (self.gaze, self.scene.land.clone());
+        let unseen = |v: &RoadUser, d: f64| gaze.is_none_or(|g| d > GONE || g.misses(&land, v.position.x + ox, v.position.y, v.position.z + oz));
         for v in self.vehicles.iter_mut().filter(|v| v.here) {
             let d = hypot(v.position.x + ox - x, v.position.z + oz - z);
-            if d > GONE
+            if (d > GONE
                 || (v.chosen == Chosen::End && v.speed() < 0.2 && d > 130.0 && !v.broken)
                 || (v.mode() == Mode::Loose && d > 170.0 && v.get(f::TIMER) > 12.0)
-                || (!v.broken && v.waiting() > 24.0 && d > 140.0)
+                || (!v.broken && v.waiting() > 24.0 && d > 140.0))
+                && unseen(v, d)
             {
                 retire(v, &mut sim.physics);
             }
         }
         let active = self.active();
         if active < self.wanted {
-            self.arrive(sim, x, z, BORN[0], BORN[1]);
+            // Somebody who flies outruns the traffic, which then has to come more quickly.
+            let tries = if gaze.is_some() { (self.wanted - active).div_ceil(4).min(6) } else { 1 };
+            for _ in 0..tries {
+                self.arrive(sim, x, z, if gaze.is_some() { HIDDEN } else { BORN[0] }, BORN[1]);
+            }
         } else if active > self.wanted + 6 {
             // An evening empties the roads slowly, out of sight.
-            if let Some(far) = self.vehicles.iter_mut().find(|v| v.here && hypot(v.position.x + ox - x, v.position.z + oz - z) > BORN[0]) {
+            let away = |v: &RoadUser| hypot(v.position.x + ox - x, v.position.z + oz - z);
+            if let Some(far) = self.vehicles.iter_mut().find(|v| v.here && away(v) > BORN[0] && (away(v) > FAINT || unseen(v, away(v)))) {
                 retire(far, &mut sim.physics);
             }
         }
@@ -589,6 +672,9 @@ impl RoadTraffic {
         }
         let d = hypot(line.x[i] - x, line.z[i] - z);
         if d < from || d > to {
+            return;
+        }
+        if self.gaze.is_some_and(|g| from >= HIDDEN && d < FAINT && !g.misses(&scene.land, line.x[i], line.y[i], line.z[i])) {
             return;
         }
         let name = pick(kind, line.y[i] * REAL_HEIGHT, chance(3));
