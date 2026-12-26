@@ -1,0 +1,402 @@
+//! Everything that is on show, whether in a window or for a measurement: the land, the truck and the light.
+use crate::camera::ChaseCamera;
+use crate::drive::{wheel_places, Drive, Pilot};
+use crate::fly::{Fly, Wish};
+use crate::input::Input;
+use glam::{DVec2, DVec3, Vec3};
+use render::air::{AirLayer, SprayWheel, WheelSpray};
+use render::ground::{FarMap, GroundLayer, Study};
+use render::land::LandLayer;
+use render::truck::{Pose, TruckLayer};
+use render::{sun_at, Air, Camera, FrameState, Gpu, Headlamps, Layer, Renderer, Settings, Shade};
+use std::path::Path;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use world::Land;
+
+/// Metres between samples of both shade maps, and how far the player may be from their middle.
+const SHADE_STEPS: [f64; 2] = [12., 64.];
+const SHADE_SLACK: [f64; 2] = [900., 6000.];
+/// Pictures of plants are painted once and kept here.
+const PLANTS: &str = "out/cache/plants.bin";
+
+/// The places on the number keys, in Atlas's order.
+pub const SPOTS: [&str; 8] = ["Manali", "Rohtang La", "Kullu", "Malana", "Kaza", "Jalori Pass", "Chandratal", "Delhi"];
+
+/// What the panels can change about the weather.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sky {
+    pub clouds: f32,
+    pub haze: f32,
+    /// Fog on the floor of the valley.
+    pub mist: f32,
+    /// Real metres above which snow lies.
+    pub snow: f32,
+    pub wind: f32,
+}
+
+impl Sky {
+    /// Atlas's four kinds of weather.
+    pub const CLEAR: Self = Self { clouds: 0.15, haze: 0.35, mist: 0., snow: 4150., wind: 0.2 };
+    pub const VALLEY: Self = Self { clouds: 0.38, haze: 0.82, mist: 0.19, snow: 3900., wind: 0.3 };
+    pub const MIST: Self = Self { clouds: 0.51, haze: 0.94, mist: 0.72, snow: 3900., wind: 0.45 };
+    pub const WINTER: Self = Self { clouds: 0.39, haze: 0.92, mist: 0.31, snow: 1860., wind: 0.6 };
+}
+
+/// A view that can be returned to.
+#[derive(Clone)]
+pub struct Bookmark {
+    fly: Fly,
+    hour: f32,
+    sky: Sky,
+}
+
+type Shaded = (usize, DVec2, f32, Vec<u8>);
+
+/// Keeps the shade of mountains up to date, away from the thread that draws.
+struct Shader {
+    map: Arc<FarMap>,
+    /// Middle and hour of what is on the card, or being made.
+    at: [Option<(DVec2, f32)>; 2],
+    shown: Shade,
+    busy: bool,
+    outbox: Sender<Shaded>,
+    inbox: Receiver<Shaded>,
+}
+
+impl Shader {
+    fn new(map: Arc<FarMap>) -> Self {
+        let (outbox, inbox) = channel();
+        Self { map, at: [None; 2], shown: Shade::default(), busy: false, outbox, inbox }
+    }
+
+    fn make(map: &FarMap, layer: usize, middle: DVec2, hour: f32) -> Vec<u8> {
+        let sun = sun_at(hour);
+        map.shade(middle, SHADE_STEPS[layer], [sun, sun])
+    }
+
+    fn update(&mut self, renderer: &Renderer, eye: DVec3, hour: f32, wait: bool) -> Shade {
+        for (layer, middle, _, data) in self.inbox.try_iter() {
+            renderer.write_shade(layer as u32, &data);
+            self.shown.middle[layer] = middle;
+            self.busy = false;
+        }
+        let eye = DVec2::new(eye.x, eye.z);
+        for (layer, slack) in SHADE_SLACK.into_iter().enumerate() {
+            let good = self.at[layer].is_some_and(|(m, h)| (m - eye).abs().max_element() < slack && (h - hour).abs() < 0.04);
+            if good || (self.busy && !wait) {
+                continue;
+            }
+            let middle = (eye / 64.).round() * 64.;
+            self.at[layer] = Some((middle, hour));
+            if wait {
+                renderer.write_shade(layer as u32, &Self::make(&self.map, layer, middle, hour));
+                self.shown.middle[layer] = middle;
+            } else {
+                self.busy = true;
+                let (map, outbox) = (self.map.clone(), self.outbox.clone());
+                std::thread::spawn(move || {
+                    let data = Self::make(&map, layer, middle, hour);
+                    let _ = outbox.send((layer, middle, hour, data));
+                });
+            }
+        }
+        self.shown.step = SHADE_STEPS;
+        self.shown
+    }
+}
+
+pub struct Stage {
+    pub renderer: Renderer,
+    pub drive: Drive,
+    pub camera: ChaseCamera,
+    /// The free camera, while it is in use.
+    pub fly: Option<Fly>,
+    pub hour: f32,
+    pub sky: Sky,
+    /// Height of the fog, which follows the floor of the valley.
+    deck: f32,
+    pub study: Study,
+    /// Whether trees, houses and roadworks are drawn.
+    pub things_shown: bool,
+    ground: GroundLayer,
+    things: LandLayer,
+    truck: TruckLayer,
+    dust: AirLayer,
+    spray: WheelSpray,
+    shader: Shader,
+    time: f64,
+    dirt: f32,
+}
+
+/// Where a place is that has a name.
+pub fn place_of(land: &Land, name: &str) -> Option<(f64, f64)> {
+    land.data.places.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| (p.x, p.z))
+}
+
+impl Stage {
+    pub fn new(gpu: Gpu, format: wgpu::TextureFormat, settings: Settings, from: &str, to: &str, hour: f32) -> anyhow::Result<Self> {
+        let renderer = Renderer::new(gpu, format, settings)?;
+        let land = Arc::new(Land::load(include_bytes!("../../../assets/himachal.world"))?);
+        let place = |name: &str| place_of(&land, name).ok_or_else(|| anyhow::anyhow!("there is no place called {name}"));
+        let (from, to) = (place(from)?, place(to)?);
+        let ground = GroundLayer::new(&renderer.core, land.clone());
+        let things = LandLayer::new(&renderer.core, land.clone(), &ground.scans, Path::new(PLANTS));
+        let truck = TruckLayer::new(&renderer.core)?;
+        let dust = AirLayer::new(&renderer.core);
+        let mut drive = Drive::new(land.clone(), from, 1);
+        // The nose points to where the road leads.
+        if let Some(p) = Pilot::new(&land, from, to, 1.) {
+            let (x, z) = p.heading();
+            if (drive.turn() * Vec3::Z).dot(Vec3::new(x as f32, 0., z as f32)) < 0. {
+                drive = Drive::new(land, from, -1);
+            }
+        }
+        let shader = Shader::new(ground.map.clone());
+        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, deck: 0., study: Study::Land, things_shown: true, ground, things, truck, dust, spray: WheelSpray::default(), shader, time: 0., dirt: 0.25 };
+        stage.settle();
+        Ok(stage)
+    }
+
+    /// Has everything around the truck ready at once.
+    pub fn settle(&mut self) {
+        let (at, turn, _) = self.drive.shown();
+        self.camera.snap(at, turn, &self.drive);
+        self.ground.settle(&self.renderer.core, self.camera.eye);
+        self.things.settle(&self.renderer.core, self.camera.eye);
+        self.shader.update(&self.renderer, at, self.hour, true);
+    }
+
+    /// Patches of ground in the picture and outside of it.
+    pub fn patches(&self) -> (usize, usize) {
+        self.ground.drawn()
+    }
+
+    /// Near plants, blocks and far trees that are kept.
+    pub fn standing(&self) -> (u32, u32, u32) {
+        self.things.resident()
+    }
+
+    pub fn missing(&self) -> usize {
+        self.ground.resident().1
+    }
+
+    /// Lets time pass under the player's hands.
+    pub fn advance(&mut self, dt: f64, input: &mut Input) {
+        let mut recovered = false;
+        self.drive.advance(dt, || {
+            let recover = input.tick_recovery();
+            recovered |= recover;
+            (input.sample(), recover)
+        });
+        self.follow(dt, recovered);
+    }
+
+    /// One tick under the hands of the test driver.
+    pub fn follow_road(&mut self, pilot: &mut Pilot) {
+        let c = pilot.steer(&self.drive);
+        self.drive.advance(1. / 60., || (c, false));
+        self.follow(1. / 60., false);
+    }
+
+    fn follow(&mut self, dt: f64, jumped: bool) {
+        self.time += dt;
+        let (at, turn, wheels) = self.drive.shown();
+        if jumped {
+            self.camera.snap(at, turn, &self.drive);
+        } else {
+            self.camera.update(at, turn, self.drive.speed(), dt as f32, &self.drive);
+        }
+        let truck = self.drive.truck();
+        let spun = std::array::from_fn::<_, 4, _>(|i| {
+            let w = &truck.wheels[i];
+            SprayWheel { contact: w.contact, surface: w.surface, slide: w.slide_speed as f32, at: self.drive.to_world(w.point) }
+        });
+        let raised = self.dust.spray(&mut self.spray, &spun, self.drive.velocity(), dt as f32);
+        self.dirt = (self.dirt + raised * 0.004 * dt as f32).min(0.8);
+        let (braking, reversing) = self.drive.braking();
+        self.truck.pose = Some(Pose { at, turn, wheels, places: wheel_places(), braking, reversing, dust: self.dirt, paint: Vec3::new(0.40, 0.035, 0.022) });
+    }
+
+    /// Changes between the truck's camera and the free one, which starts at the same place.
+    pub fn toggle_fly(&mut self) -> bool {
+        self.fly = match self.fly {
+            Some(_) => {
+                let (at, turn, _) = self.drive.shown();
+                self.camera.snap(at, turn, &self.drive);
+                None
+            }
+            None => Some(Fly::new(self.camera.eye, self.camera.forward)),
+        };
+        self.fly.is_some()
+    }
+
+    /// The free camera, which starts where the truck's camera is.
+    pub fn flying(&mut self) -> &mut Fly {
+        let (eye, forward) = (self.camera.eye, self.camera.forward);
+        self.fly.get_or_insert_with(|| Fly::new(eye, forward))
+    }
+
+    fn look_from(&mut self, eye: DVec3, yaw: f32, pitch: f32, fov: f32) {
+        let fly = self.flying();
+        let speed = fly.speed;
+        *fly = Fly::new(eye, Vec3::NEG_Z);
+        (fly.yaw, fly.pitch, fly.fov, fly.speed) = (yaw, pitch, fov, speed);
+    }
+
+    /// Height of the ground, or of a lake.
+    pub fn ground_at(&self, x: f64, z: f64) -> f64 {
+        let land = &self.drive.land;
+        land.height_at(x, z, &[]).max(land.lake_at(x, z))
+    }
+
+    fn middle(&self) -> DVec2 {
+        let b = &self.drive.land.bounds;
+        DVec2::new(b.x0 + b.x1, b.z0 + b.z1) / 2.
+    }
+
+    /// Looks at a place the way Atlas did, by its number in the list of places.
+    pub fn visit(&mut self, place: usize) -> bool {
+        let Some(p) = self.drive.land.data.places.get(place) else { return false };
+        let at = DVec2::new(p.x, p.z);
+        let (yaw, lift, pitch) = match p.name.as_str() {
+            "Manali" => (0.13, 225., -0.22),
+            "Kullu" => (0.18, 235., -0.25),
+            "Rohtang La" => (-0.42, 195., -0.23),
+            "Kaza" => (-0.80, 295., -0.27),
+            "Malana" => (-2.8, 245., -0.28),
+            "Delhi" => (0.05, 1400., -0.7),
+            _ => {
+                let to = self.middle() - at;
+                (if to.length() > 17_500. { to.x.atan2(-to.y) as f32 } else { 0. }, 265., -0.28)
+            }
+        };
+        self.look_from(DVec3::new(at.x, self.ground_at(at.x, at.y) + lift, at.y), yaw, pitch, 57.);
+        true
+    }
+
+    /// The place on a number key.
+    pub fn spot(&self, spot: usize) -> Option<usize> {
+        let name = SPOTS.get(spot)?;
+        self.drive.land.data.places.iter().position(|p| p.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The snowy ridge northwest of Manali, looking towards the rising sun.
+    /// Only the camera moves. Returning to the truck keeps the light and season.
+    pub fn winter_ridge(&mut self) {
+        let Some(place) = self.spot(0) else { return };
+        let manali = &self.drive.land.data.places[place];
+        let (x, z) = (manali.x - 850., manali.z - 570.);
+        self.hour = 6.78;
+        self.sky = Sky::WINTER;
+        self.study = Study::Land;
+        self.things_shown = true;
+        self.look_from(DVec3::new(x, self.ground_at(x, z) + 27., z), 1.05, -0.20, 57.);
+    }
+
+    /// Low above the Beas, upstream of Manali.
+    pub fn river(&mut self) {
+        self.look_from(DVec3::new(-250., 403., -19642.), -0.53, -0.13, 63.);
+        self.flying().speed = 25.;
+    }
+
+    pub fn overview(&mut self) {
+        let at = self.middle();
+        self.look_from(DVec3::new(at.x, 42_500., at.y), 0., -1.569, 76.);
+    }
+
+    pub fn jump(&mut self, x: f64, z: f64) {
+        let yaw = self.flying().yaw;
+        self.look_from(DVec3::new(x, self.ground_at(x, z) + 350., z), yaw, -0.36, 57.);
+    }
+
+    /// Atlas's flight from Kullu to Manali. `u` runs from 0 to 1.
+    pub fn fly_valley(&mut self, u: f64) {
+        let land = self.drive.land.clone();
+        let place = |name: &str| land.data.places.iter().find(|p| p.name == name);
+        let (Some(a), Some(b)) = (place("Kullu"), place("Manali")) else { return };
+        let road = &land.data.roads[a.road];
+        let sample = |u: f64| {
+            let x = a.sample as f64 + u.clamp(0., 1.) * (b.sample as f64 - a.sample as f64);
+            let i = (x.max(0.) as usize).min(road.x.len() - 2);
+            let at = |i: usize| DVec2::new(road.x[i], road.z[i]);
+            at(i).lerp(at(i + 1), x - i as f64)
+        };
+        // Several bends together, so that the view does not swing with every kink of the road.
+        let track = |u: f64| (-4i32..=4).map(|i| sample(u + f64::from(i) * 0.004) * f64::from(5 - i.abs())).sum::<DVec2>() / 25.;
+        let height = |p: DVec2| f64::from(self.ground.map.height(p));
+        let p = track(u);
+        let way = track(u + 0.085) - track(u - 0.04);
+        let lift = (height(track(u - 0.016)) + height(track(u + 0.016)) + 2. * height(p)) * 0.25;
+        self.look_from(DVec3::new(p.x, lift + 195., p.y), way.x.atan2(-way.y) as f32, -0.29, 57.);
+    }
+
+    pub fn bookmark(&self) -> Bookmark {
+        let fly = self.fly.clone().unwrap_or_else(|| Fly::new(self.camera.eye, self.camera.forward));
+        Bookmark { fly, hour: self.hour, sky: self.sky }
+    }
+
+    pub fn recall(&mut self, b: &Bookmark) {
+        (self.fly, self.hour, self.sky) = (Some(b.fly.clone()), b.hour, b.sky);
+    }
+
+    pub fn glide(&mut self, wish: Wish, dt: f32) {
+        if let Some(fly) = &mut self.fly {
+            fly.update(wish, dt, &self.drive.land);
+        }
+    }
+
+    pub fn draw(&mut self, target: &wgpu::TextureView, size: [u32; 2], dt: f64) {
+        let (at, turn, _) = self.drive.shown();
+        let (eye, forward, fov) = match &self.fly {
+            Some(f) => (f.eye, f.forward(), f.fov),
+            None => (self.camera.eye, self.camera.forward, self.camera.fov),
+        };
+        let focus = if self.fly.is_some() { eye } else { at };
+        let shade = self.shader.update(&self.renderer, focus, self.hour, false);
+        // Fog lies on the lowest ground around.
+        let map = &self.ground.map;
+        let floor = (0..121).map(|i| map.height(DVec2::new(eye.x + f64::from(i % 11 - 5) * 220., eye.z + f64::from(i / 11 - 5) * 220.))).fold(f32::MAX, f32::min) + 44.;
+        self.deck = if (self.deck - floor).abs() > 150. { floor } else { self.deck + (floor - self.deck) * (dt as f32 * 0.8).min(1.) };
+        let sky = self.sky;
+        let air = Air {
+            cloud: sky.clouds,
+            haze: sky.haze,
+            wind: sky.wind,
+            veil: sky.mist * 0.35,
+            deck: self.deck,
+            // Snow below the usual line has fallen lately, and lies on everything.
+            fresh: ((3700. - sky.snow) / 500.).clamp(0., 1.),
+            freeze: sky.snow / world::REAL_HEIGHT as f32,
+            ..Air::default()
+        };
+        let night = !(6.4..18.2).contains(&self.hour);
+        let state = FrameState {
+            camera: Camera { eye, forward, fov, ..Default::default() },
+            focus,
+            time: self.time,
+            dt: dt as f32,
+            hour: self.hour,
+            air,
+            headlamps: night.then(|| Headlamps { at: at + (turn * Vec3::new(0., 0.45, 2.05)).as_dvec3(), toward: turn * Vec3::new(0., -0.05, 1.).normalize(), power: 1. }),
+            exposure: 1.32,
+            shade,
+            ..Default::default()
+        };
+        self.ground.snow_line = self.sky.snow;
+        self.ground.study = self.study;
+        let mut layers: Vec<&mut dyn Layer> = vec![&mut self.truck];
+        if self.things_shown && self.study == Study::Land {
+            layers.push(&mut self.things);
+        }
+        layers.push(&mut self.ground);
+        layers.push(&mut self.dust);
+        self.renderer.render(&state, &mut layers, target, size);
+    }
+}
+
+/// The road between two places, from where the truck stands.
+pub fn pilot(stage: &Stage, to: &str, pace: f32) -> Option<Pilot> {
+    let at = stage.drive.at();
+    Pilot::new(&stage.drive.land, (at.x, at.z), place_of(&stage.drive.land, to)?, pace)
+}

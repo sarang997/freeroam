@@ -1,0 +1,191 @@
+//! Drives the road without a window, always in the same way, takes pictures and measures.
+use crate::fly::Wish;
+use crate::stage::{pilot, Stage};
+use render::{Capture, Gpu, PassTimes, Settings, CAPTURE, PASSES};
+use std::path::Path;
+use std::time::Instant;
+
+pub struct Tour {
+    pub from: String,
+    pub to: String,
+    pub hour: f32,
+    /// Seconds of driving.
+    pub seconds: f32,
+    /// Seconds between pictures, or 0 for none.
+    pub every: f32,
+    pub size: [u32; 2],
+    /// Flies up the valley with the free camera instead of following the truck.
+    pub air: bool,
+    /// Folder for 40 pictures that follow closely on each other, to see what jumps. Empty for none.
+    pub burst: String,
+    /// Frames for which the free camera rises before it flies on.
+    pub climb: u32,
+}
+
+fn share(v: &mut [f32], part: f32) -> f32 {
+    v.sort_by(f32::total_cmp);
+    v.get(((v.len() as f32 * part) as usize).min(v.len().saturating_sub(1))).copied().unwrap_or(0.)
+}
+
+pub fn run(tour: &Tour) -> anyhow::Result<()> {
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let start = Instant::now();
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), &tour.from, &tour.to, tour.hour)?;
+    println!("ready after {:.1} s on {}", start.elapsed().as_secs_f32(), handle.name);
+    stage.renderer.measure_every(1);
+    let mut pilot = pilot(&stage, &tour.to, 14.).ok_or_else(|| anyhow::anyhow!("no road leads there"))?;
+    let shot = Capture::new(&handle.device, tour.size);
+    let (mut work, mut whole, mut rows): (Vec<f32>, Vec<f32>, Vec<PassTimes>) = Default::default();
+    if tour.air {
+        stage.toggle_fly();
+    }
+    let mut missing = 0;
+    if tour.air {
+        for spot in 0..8 {
+            anyhow::ensure!(stage.spot(spot).is_some_and(|p| stage.visit(p)), "place {spot} is not on the map");
+        }
+        stage.toggle_fly();
+        stage.toggle_fly();
+    }
+    let ticks = (tour.seconds * 60.) as u32;
+    let mut last = Instant::now();
+    let mut held = std::collections::VecDeque::new();
+    for tick in 0..ticks {
+        if pilot.left() < 30. {
+            break;
+        }
+        let begun = Instant::now();
+        stage.follow_road(&mut pilot);
+        if tour.air {
+            // High up the valley, and then a look at far places, which have to be made from nothing.
+            if [1420, 1900, 2380].contains(&tick) {
+                let place = stage.spot([1, 4, 6][(tick as usize - 1420) / 480]).unwrap_or(0);
+                stage.visit(place);
+            }
+            let (go, pitch) = match tick {
+                t if t < tour.climb => (glam::Vec3::new(0., 1., 0.3), -0.0008),
+                0..1420 => (glam::Vec3::new(0., 0.12, 1.), 0.),
+                _ => (glam::Vec3::Z * 0.1, 0.),
+            };
+            stage.glide(Wish { go, yaw: 0., pitch, boost: tick < tour.climb || (700..1420).contains(&tick) }, 1. / 60.);
+        }
+        stage.draw(&shot.view, shot.size, 1. / 60.);
+        work.push(begun.elapsed().as_secs_f32() * 1000.);
+        missing = missing.max(stage.missing());
+        // Two frames may be under way, as with a real screen.
+        held.push_back(handle.queue.submit([]));
+        if held.len() > 2 {
+            if let Some(q) = held.pop_front() {
+                handle.device.poll(wgpu::Maintain::WaitForSubmissionIndex(q));
+            }
+        }
+        whole.push(last.elapsed().as_secs_f32() * 1000.);
+        if let Some(t) = stage.renderer.times() {
+            if rows.last().is_none_or(|l| l.frame != t.frame) {
+                rows.push(t);
+            }
+        }
+        if !tour.burst.is_empty() && (400..560).contains(&tick) && tick % 4 == 0 {
+            shot.save(&handle, &Path::new(&tour.burst).join(format!("{tick}.png")))?;
+        }
+        if tour.every > 0. && tick % ((tour.every * 60.) as u32).max(1) == 40 {
+            let name = format!("out/preview/drive_{:03}.png", tick / 60);
+            shot.save(&handle, Path::new(&name))?;
+            let p = stage.fly.as_ref().map_or(stage.drive.at(), |f| f.eye);
+            println!("{name}: {:.0} km/h at {:.0} {:.0} {:.0}", stage.drive.speed() * 3.6, p.x, p.y, p.z);
+        }
+        last = Instant::now();
+    }
+    // The first frames compile and warm up.
+    let skip = 60.min(work.len());
+    let (work, whole) = (&mut work[skip..], &mut whole[skip..]);
+    println!("{} frames at {:?}, {:.0} m left, at most {missing} sheets late, {:?} plants, blocks and far trees", work.len(), tour.size, pilot.left(), stage.standing());
+    println!("frame     p50 {:.2}  p95 {:.2}  p99 {:.2}  worst {:.2} ms", share(whole, 0.5), share(whole, 0.95), share(whole, 0.99), share(whole, 1.));
+    println!("processor p50 {:.2}  p95 {:.2}  p99 {:.2}  worst {:.2} ms", share(work, 0.5), share(work, 0.95), share(work, 0.99), share(work, 1.));
+    let mut total: Vec<f32> = rows.iter().map(|t| t.total).collect();
+    print!("graphics  p50 {:.2}  p95 {:.2} ms ", share(&mut total, 0.5), share(&mut total, 0.95));
+    for (k, name) in PASSES.iter().enumerate() {
+        let mut v: Vec<f32> = rows.iter().map(|t| t.passes[k]).collect();
+        print!(" {name} {:.2}", share(&mut v, 0.5));
+    }
+    println!();
+    Ok(())
+}
+
+/// Presses the buttons of the panels by name, checks what they do, and takes a picture after each.
+pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
+    use crate::overlay::Overlay;
+    use crate::panel::Info;
+    use egui::{Event, Id, PointerButton, Rect};
+    use winit::keyboard::KeyCode as K;
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), from, to, hour)?;
+    stage.renderer.measure_every(1);
+    let shot = Capture::new(&handle.device, [1440, 810]);
+    let mut overlay = Overlay::new(&handle, CAPTURE, &stage);
+    let mut spent = Vec::new();
+    let mut run = |overlay: &mut Overlay, stage: &mut Stage, events: Vec<Event>| {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440., 810.))), events, ..Default::default() };
+        let begun = Instant::now();
+        overlay.frame(&handle, stage, raw, &shot.view, &Info { dt: 1. / 60., chip: &handle.name, size: shot.size, low_range: false });
+        spent.push(begun.elapsed().as_secs_f32() * 1000. - overlay.panel.encode_ms);
+        handle.device.poll(wgpu::Maintain::Wait);
+    };
+    enum Do {
+        Press(&'static str),
+        Key(K),
+        Type(&'static str),
+    }
+    use Do::{Key, Press, Type};
+    let steps: [(&str, &[Do], u32); 14] = [
+        ("drive", &[], 40),
+        ("light", &[Press("Light   L"), Press("Stats   I")], 60),
+        ("mist", &[Press("Mist"), Press("Dawn"), Press("Fly   F")], 120),
+        ("winter", &[Press("Winter"), Press("Noon"), Key(K::Digit2)], 260),
+        ("lod", &[Press("Valley"), Press("LOD"), Key(K::Digit1)], 260),
+        ("wire", &[Key(K::F3)], 40),
+        ("relief", &[Press("Relief")], 40),
+        ("map", &[Press("Land"), Press("Full HD"), Key(K::Escape), Press("Map   M")], 30),
+        ("search", &[Press("search"), Type("kas")], 30),
+        ("found", &[Press("Kasol")], 260),
+        ("river", &[Key(K::Digit9)], 260),
+        ("whole", &[Key(K::KeyO)], 260),
+        ("flight", &[Key(K::KeyV)], 400),
+        ("hidden", &[Key(K::KeyV), Key(K::KeyF), Key(K::KeyH)], 200),
+    ];
+    for (name, doing, frames) in steps {
+        for d in doing {
+            match d {
+                Press(what) => {
+                    let rect: Rect = overlay.ctx.data(|d| d.get_temp(Id::new(*what))).ok_or_else(|| anyhow::anyhow!("there is no {what}"))?;
+                    let pos = rect.center();
+                    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+                    run(&mut overlay, &mut stage, vec![Event::PointerMoved(pos)]);
+                    run(&mut overlay, &mut stage, vec![button(true)]);
+                    run(&mut overlay, &mut stage, vec![button(false)]);
+                }
+                Key(K::KeyF) => {
+                    stage.toggle_fly();
+                }
+                Key(key) => anyhow::ensure!(overlay.panel.key(*key, &mut stage), "{key:?} does nothing"),
+                Type(text) => {
+                    anyhow::ensure!(overlay.ctx.wants_keyboard_input(), "nobody listens to the keys");
+                    run(&mut overlay, &mut stage, vec![Event::Text((*text).into())]);
+                }
+            }
+            run(&mut overlay, &mut stage, vec![]);
+        }
+        anyhow::ensure!(name == "search" || !overlay.ctx.wants_keyboard_input(), "the search field still takes the keys after {name}");
+        for _ in 0..frames {
+            stage.glide(Wish::default(), 1. / 60.);
+            run(&mut overlay, &mut stage, vec![]);
+        }
+        shot.save(&handle, Path::new(&format!("out/preview/panel_{name}.png")))?;
+        let eye = stage.fly.as_ref().map(|f| f.eye.as_ivec3());
+        println!("{name}: hour {:.1}, {:?}, {:?}, eye {eye:?}, graphics {:.1} ms", stage.hour, stage.study, stage.sky, stage.renderer.times().map_or(0., |t| t.total));
+    }
+    println!("panels cost p50 {:.2}  p99 {:.2} ms of processor", share(&mut spent, 0.5), share(&mut spent, 0.99));
+    Ok(())
+}

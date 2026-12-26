@@ -1,0 +1,34 @@
+//! Switchback: a drive through Himachal. `switchback` opens the window, `switchback tour` drives by itself and measures.
+mod camera;
+mod drive;
+mod fly;
+mod input;
+mod overlay;
+mod panel;
+mod stage;
+mod tour;
+mod window;
+
+pub struct Options {
+    from: String,
+    to: String,
+    hour: f32,
+    /// Lets the test driver drive until a key is pressed.
+    watch: bool,
+    winter_ridge: bool,
+}
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let text = |name: &str, usual: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| usual.to_owned());
+    let number = |name: &str, usual: &str| text(name, usual).parse::<f32>().map_err(|_| anyhow::anyhow!("{name} needs a number"));
+    let (from, to, hour) = (text("--from", "Kullu"), text("--to", "Manali"), number("--hour", "9.3")?);
+    if args.first().is_some_and(|a| a == "tour") {
+        let size = [number("--width", "1920")? as u32, number("--height", "1080")? as u32];
+        return tour::run(&tour::Tour { from, to, hour, seconds: number("--seconds", "40")?, every: number("--every", "0")?, size, air: args.iter().any(|a| a == "--air"), burst: text("--burst", ""), climb: number("--climb", "300")? as u32 });
+    }
+    if args.first().is_some_and(|a| a == "panels") {
+        return tour::panels(&from, &to, hour);
+    }
+    window::run(Options { from, to, hour, watch: args.iter().any(|a| a == "--watch"), winter_ridge: args.iter().any(|a| a == "--winter-ridge") })
+}
