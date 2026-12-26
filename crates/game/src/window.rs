@@ -1,11 +1,14 @@
 //! The window, its keys and its mouse.
 use crate::input::{Action, Input};
+use crate::choices::{Choices, FILE};
 use crate::overlay::Overlay;
 use crate::panel::Info;
+use crate::sound::Sound;
 use crate::stage::{pilot, Stage};
 use crate::{drive::Pilot, Options};
 use anyhow::{Context, Result};
 use render::{Gpu, Settings};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 use wgpu as w;
@@ -28,7 +31,13 @@ struct Shown {
     overlay: Overlay,
     hands: egui_winit::State,
     pilot: Option<Pilot>,
+    sound: Sound,
+    /// What is in the file.
+    kept: Choices,
     last: Instant,
+    begun: Instant,
+    /// Milliseconds between pictures and spent on each, while they are being counted.
+    counted: Option<[Vec<f32>; 2]>,
 }
 
 struct App {
@@ -61,13 +70,21 @@ impl Shown {
         config.desired_maximum_frame_latency = 2;
         surface.configure(&gpu.device, &config);
         let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+        // The sounds are made while the land is.
+        let sound = Sound::open();
         let mut stage = Stage::new(gpu, config.format, Settings::default(), &options.from, &options.to, options.hour)?;
         if options.winter_ridge { stage.winter_ridge(); }
         let pilot = if options.watch { pilot(&stage, &options.to, 14.) } else { None };
         window.set_title("Switchback");
-        let overlay = Overlay::new(&handle, config.format, &stage);
+        let mut overlay = Overlay::new(&handle, config.format, &stage);
+        let mut kept = Choices::load(Path::new(FILE));
+        if let Some(volume) = options.volume {
+            (kept.volume, kept.muted) = (volume, volume == 0.);
+        }
+        overlay.panel.choices = kept;
+        stage.choose(kept.truck);
         let hands = egui_winit::State::new(overlay.ctx.clone(), egui::ViewportId::ROOT, window.as_ref(), Some(window.scale_factor() as f32), None, None);
-        Ok(Self { window, surface, config, gpu: handle, stage, overlay, hands, pilot, last: Instant::now() })
+        Ok(Self { window, surface, config, gpu: handle, stage, overlay, hands, pilot, sound, kept, last: Instant::now(), begun: Instant::now(), counted: (options.seconds > 0.).then(Default::default) })
     }
 
     fn fit(&mut self) {
@@ -75,6 +92,22 @@ impl Shown {
         self.config.width = size.width.max(1);
         self.config.height = size.height.max(1);
         self.surface.configure(&self.gpu.device, &self.config);
+    }
+
+    fn report(&mut self) {
+        let Some([between, spent]) = &mut self.counted else { return };
+        for (name, times) in [("between pictures", between), ("working and waiting for one", spent)] {
+            if times.is_empty() {
+                continue;
+            }
+            times.sort_unstable_by(f32::total_cmp);
+            let at = |share: f32| times[((times.len() - 1) as f32 * share) as usize];
+            let late = times.iter().filter(|t| **t > 20.).count() as f32 / times.len() as f32 * 100.;
+            let mean = times.iter().sum::<f32>() / times.len() as f32;
+            println!("{name}: {} pictures, mean {mean:.2} ({:.1} a second), p50 {:.2}, p95 {:.2}, p99 {:.2} ms, {late:.1} % over 20 ms", times.len(), 1000. / mean, at(0.5), at(0.95), at(0.99));
+        }
+        let size = [self.config.width, self.config.height];
+        println!("window {} x {}, picture scale {:.2}, sound {}", size[0], size[1], self.stage.renderer.core.settings.scale, if self.sound.playing() { "playing" } else { "off" });
     }
 
     fn frame(&mut self, input: &mut Input) -> Result<()> {
@@ -105,9 +138,27 @@ impl Shown {
         };
         let view = picture.texture.create_view(&Default::default());
         let raw = self.hands.take_egui_input(&self.window);
+        let moved = self.stage.moved;
         let info = Info { dt: dt as f32, chip: &self.gpu.name, size: [self.config.width, self.config.height], low_range: input.low_range };
         let output = self.overlay.frame(&self.gpu, &mut self.stage, raw, &view, &info);
         self.hands.handle_platform_output(&self.window, output);
+        if self.stage.moved != moved {
+            // Loading a new place takes a moment, which must not count as driving.
+            (self.pilot, self.last) = (None, Instant::now());
+            input.clear();
+        }
+        let choices = self.overlay.panel.choices;
+        self.sound.update(&self.stage.scene(input.handbrake(), dt.min(0.1) as f32), choices.loud());
+        // A slider that is being dragged is only written down once it is let go.
+        if choices != self.kept && !self.overlay.ctx.is_using_pointer() {
+            self.kept = choices;
+            choices.save(Path::new(FILE));
+        }
+        // The first pictures still fill caches.
+        if let (Some([between, spent]), true) = (&mut self.counted, self.begun.elapsed().as_secs_f32() > 3.) {
+            between.push(dt as f32 * 1000.);
+            spent.push(self.last.elapsed().as_secs_f32() * 1000.);
+        }
         self.window.pre_present_notify();
         picture.present();
         Ok(())
@@ -215,6 +266,10 @@ impl ApplicationHandler for App {
                 if let Some(shown) = &mut self.shown {
                     if let Err(e) = shown.frame(&mut self.input) {
                         self.error = Some(e);
+                        events.exit();
+                    }
+                    if self.options.seconds > 0. && shown.begun.elapsed().as_secs_f32() > self.options.seconds {
+                        shown.report();
                         events.exit();
                     }
                 }

@@ -207,11 +207,18 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
     let shot = Capture::new(&handle.device, [1440, 810]);
     let mut overlay = Overlay::new(&handle, CAPTURE, &stage);
     let mut spent = Vec::new();
+    let mut slowest = 0f32;
     let mut run = |overlay: &mut Overlay, stage: &mut Stage, events: Vec<Event>| {
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440., 810.))), events, ..Default::default() };
         let begun = Instant::now();
+        let moved = stage.moved;
         overlay.frame(&handle, stage, raw, &shot.view, &Info { dt: 1. / 60., chip: &handle.name, size: shot.size, low_range: false });
-        spent.push(begun.elapsed().as_secs_f32() * 1000. - overlay.panel.encode_ms);
+        let ms = begun.elapsed().as_secs_f32() * 1000. - overlay.panel.encode_ms;
+        if stage.moved != moved {
+            slowest = slowest.max(ms);
+        } else {
+            spent.push(ms);
+        }
         handle.device.poll(wgpu::Maintain::Wait);
     };
     enum Do {
@@ -220,7 +227,7 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
         Type(&'static str),
     }
     use Do::{Key, Press, Type};
-    let steps: [(&str, &[Do], u32); 14] = [
+    let steps: [(&str, &[Do], u32); 17] = [
         ("drive", &[], 40),
         ("light", &[Press("Light   L"), Press("Stats   I")], 60),
         ("mist", &[Press("Mist"), Press("Dawn"), Press("Fly   F")], 120),
@@ -229,12 +236,15 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
         ("wire", &[Key(K::F3)], 40),
         ("relief", &[Press("Relief")], 40),
         ("map", &[Press("Land"), Press("Full HD"), Key(K::Escape), Press("Map   M")], 30),
-        ("search", &[Press("search"), Type("kas")], 30),
+        ("search", &[Press("Fly there"), Press("search"), Type("kas")], 30),
         ("found", &[Press("Kasol")], 260),
         ("river", &[Key(K::Digit9)], 260),
         ("whole", &[Key(K::KeyO)], 260),
         ("flight", &[Key(K::KeyV)], 400),
-        ("hidden", &[Key(K::KeyV), Key(K::KeyF), Key(K::KeyH)], 200),
+        ("garage", &[Key(K::KeyV), Key(K::KeyM), Press("Mustard"), Press("Drive from there")], 30),
+        ("kasol", &[Press("Kasol")], 90),
+        ("anywhere", &[Key(K::KeyM), Press("chart")], 90),
+        ("hidden", &[Key(K::KeyN), Key(K::KeyH)], 60),
     ];
     for (name, doing, frames) in steps {
         for d in doing {
@@ -260,13 +270,18 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
         }
         anyhow::ensure!(name == "search" || !overlay.ctx.wants_keyboard_input(), "the search field still takes the keys after {name}");
         for _ in 0..frames {
+            stage.advance(1. / 60., &mut Input::default());
             stage.glide(Wish::default(), 1. / 60.);
             run(&mut overlay, &mut stage, vec![]);
         }
         shot.save(&handle, Path::new(&format!("out/preview/panel_{name}.png")))?;
         let eye = stage.fly.as_ref().map(|f| f.eye.as_ivec3());
+        if let "kasol" | "anywhere" = name {
+            anyhow::ensure!(stage.fly.is_none() && stage.chosen == 3 && stage.truck_stands(), "the truck did not set off from {name}");
+        }
         println!("{name}: hour {:.1}, {:?}, {:?}, eye {eye:?}, graphics {:.1} ms", stage.hour, stage.study, stage.sky, stage.renderer.times().map_or(0., |t| t.total));
     }
+    println!("setting off somewhere else took {slowest:.0} ms at most");
     println!("panels cost p50 {:.2}  p99 {:.2} ms of processor", share(&mut spent, 0.5), share(&mut spent, 0.99));
     Ok(())
 }

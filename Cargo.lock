@@ -154,6 +154,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "cpal",
+ "glam",
  "serde",
  "serde_json",
 ]
@@ -772,6 +773,7 @@ name = "game"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "audio",
  "egui",
  "egui-wgpu",
  "egui-winit",

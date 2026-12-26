@@ -109,6 +109,7 @@ impl Limiter {
     }
 
     /// How much it turns quiet sounds up.
+    #[cfg(test)]
     pub fn makeup(&self) -> f32 {
         self.makeup
     }

@@ -18,7 +18,8 @@ winit.workspace = true
 world.workspace = true
 sim.workspace = true
 render.workspace = true
+audio.workspace = true
 egui = "0.31"
 egui-wgpu = { version = "0.31", default-features = false }
 egui-winit = { version = "0.31", default-features = false }
-# `net`, `audio` and `ui` join once the first road is right.
+# `net` and `ui` join once the first road is right.

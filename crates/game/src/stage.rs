@@ -3,6 +3,7 @@ use crate::camera::ChaseCamera;
 use crate::drive::{wheel_places, Drive, Pilot};
 use crate::fly::{Fly, Wish};
 use crate::input::Input;
+use crate::sound::Scene;
 use glam::{DVec2, DVec3, Vec3};
 use sim::Gaze;
 use render::air::{AirLayer, SprayWheel, WheelSpray};
@@ -14,7 +15,7 @@ use render::{sun_at, Air, Camera, FrameState, Gpu, Headlamps, Layer, Renderer, S
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use world::{Land, REAL_HEIGHT};
+use world::{Land, RoadNet, REAL_HEIGHT, ROAD_STEP};
 
 /// Metres between samples of both shade maps, and how far the player may be from their middle.
 const SHADE_STEPS: [f64; 2] = [12., 64.];
@@ -24,6 +25,14 @@ const PLANTS: &str = "out/cache/plants.bin";
 
 /// The places on the number keys, in Atlas's order.
 pub const SPOTS: [&str; 8] = ["Manali", "Rohtang La", "Kullu", "Malana", "Kaza", "Jalori Pass", "Chandratal", "Delhi"];
+
+/// The trucks to choose from: the first of this engine, then the four of the original.
+pub const TRUCKS: [(&str, [u8; 3]); 5] = [("Rowan", [168, 53, 40]), ("Deodar", [35, 89, 91]), ("Rust", [156, 63, 39]), ("Mustard", [192, 138, 44]), ("Limestone", [185, 179, 162])];
+
+/// The colour as light rather than as a screen has it.
+fn paint_of(truck: usize) -> Vec3 {
+    Vec3::from(TRUCKS[truck.min(TRUCKS.len() - 1)].1.map(|v| (f32::from(v) / 255.).powf(2.2)))
+}
 
 /// What the panels can change about the weather.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,6 +131,10 @@ pub struct Stage {
     /// Whether trees, houses and roadworks are drawn.
     pub things_shown: bool,
     pub traffic_shown: bool,
+    /// Number of the truck that the player drives.
+    pub chosen: usize,
+    /// Goes up whenever the truck has been put somewhere.
+    pub moved: u32,
     ground: GroundLayer,
     things: LandLayer,
     truck: TruckLayer,
@@ -161,7 +174,7 @@ impl Stage {
             }
         }
         let shader = Shader::new(ground.map.clone());
-        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, ground, things, truck, traffic, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25 };
+        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, chosen: 0, moved: 0, ground, things, truck, traffic, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25 };
         stage.drive.open_road(hour);
         stage.settle();
         Ok(stage)
@@ -228,6 +241,7 @@ impl Stage {
         self.time += dt;
         let (at, turn, wheels) = self.drive.shown();
         if jumped {
+            self.moved += 1;
             self.camera.snap(at, turn, &self.drive);
         } else {
             self.camera.update(at, turn, self.drive.speed(), dt as f32, &self.drive);
@@ -240,7 +254,46 @@ impl Stage {
         let raised = self.dust.spray(&mut self.spray, &spun, self.drive.velocity(), dt as f32);
         self.dirt = (self.dirt + raised * 0.004 * dt as f32).min(0.8);
         let (braking, reversing) = self.drive.braking();
-        self.truck.pose = Some(Pose { at, turn, wheels, places: wheel_places(), braking, reversing, dust: self.dirt, paint: Vec3::new(0.40, 0.035, 0.022) });
+        self.truck.pose = Some(Pose { at, turn, wheels, places: wheel_places(), braking, reversing, dust: self.dirt, paint: paint_of(self.chosen) });
+    }
+
+    /// Changes the truck, wherever it stands.
+    pub fn choose(&mut self, truck: usize) {
+        self.chosen = truck;
+        if let Some(pose) = &mut self.truck.pose {
+            pose.paint = paint_of(truck);
+        }
+    }
+
+    /// Stands the truck on the road that is nearest to a place, with everything around it ready, and the player at its
+    /// wheel. False if there is no road for a long way around.
+    pub fn set_off(&mut self, x: f64, z: f64) -> bool {
+        let land = self.drive.land.clone();
+        let net = RoadNet::new(&land);
+        let Some(on) = [600., 3000., 15_000.].into_iter().find_map(|reach| net.nearest(x, z, reach, None)) else { return false };
+        let pad = net.pad(on.road, (on.s / ROAD_STEP) as usize, 1);
+        let cuts = self.drive.cuts;
+        self.drive = Drive::new(land.clone(), (pad.x, pad.z), 1);
+        self.drive.cuts = cuts + 1;
+        self.fly = None;
+        self.dirt = 0.25;
+        self.spray = WheelSpray::default();
+        self.moved += 1;
+        self.follow(0., true);
+        self.drive.open_road(self.hour);
+        self.settle();
+        true
+    }
+
+    /// Whether all four wheels are on the ground and the truck is upright.
+    pub fn truck_stands(&self) -> bool {
+        self.drive.truck().wheels.iter().all(|w| w.contact) && (self.drive.turn() * Vec3::Y).y > 0.9
+    }
+
+    /// Everything that the ears need to know. `handbrake` is what the hands do.
+    pub fn scene(&self, handbrake: bool, dt: f32) -> Scene<'_> {
+        let (eye, forward) = self.fly.as_ref().map_or((self.camera.eye, self.camera.forward), |f| (f.eye, f.forward()));
+        Scene { drive: &self.drive, cars: if self.traffic_shown { &self.cars } else { &[] }, eye, forward, flying: self.fly.is_some(), hour: self.hour, wind: self.sky.wind, snow: self.sky.snow, handbrake, moved: self.moved, dt }
     }
 
     /// Changes between the truck's camera and the free one, which starts at the same place.

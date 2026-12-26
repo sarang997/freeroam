@@ -82,7 +82,7 @@ impl Library {
         // The two echoes stand behind the last sound.
         order.extend([COUNT, COUNT + 1]);
         order.extend((0..EngineName::Truck.spec().speeds.len()).flat_map(|k| [EngineName::Truck.at(0, k).0 as usize, EngineName::Truck.at(1, k).0 as usize]));
-        let mut listed = vec![false; COUNT + 2];
+        let mut listed = [false; COUNT + 2];
         for &k in &order {
             listed[k] = true;
         }

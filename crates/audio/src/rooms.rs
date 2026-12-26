@@ -255,7 +255,7 @@ impl Rooms {
         let heard = input.iter().any(|v| v.abs() > 1e-7);
         self.quiet = if heard { 0 } else { self.quiet.saturating_add(QUANTUM) };
         // Once the last echo has died away there is nothing to do until the next sound.
-        if self.quiet > (self.past.len() + 3) * BLOCK << self.down.len() {
+        if self.quiet > ((self.past.len() + 3) * BLOCK) << self.down.len() {
             for room in [&mut self.valley, &mut self.tunnel] {
                 room.gain.skip();
             }

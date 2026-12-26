@@ -30,6 +30,11 @@ impl Param {
         Self { target: value, off: 0.0, keep: 0.0, keep4: 0.0, near }
     }
 
+    /// Nothing, now and until told otherwise.
+    pub const fn still() -> Self {
+        Self { target: 0.0, off: 0.0, keep: 0.0, keep4: 0.0, near: 1e-6 }
+    }
+
     pub fn level(value: f32) -> Self {
         Self::new(value, 1e-6)
     }
@@ -156,11 +161,13 @@ impl<T: Copy + Send> Writer<T> {
     }
 
     /// Forgets what has not been published yet.
+    #[cfg(test)]
     pub fn withdraw(&mut self) {
         self.next = self.ring.written.load(Ordering::Relaxed);
     }
 
     /// True when the reader has seen everything that was published.
+    #[cfg(test)]
     pub fn drained(&self) -> bool {
         self.ring.read.load(Ordering::Acquire) == self.ring.written.load(Ordering::Relaxed)
     }

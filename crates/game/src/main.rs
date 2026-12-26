@@ -1,10 +1,12 @@
 //! Switchback: a drive through Himachal. `switchback` opens the window, `switchback tour` drives by itself and measures.
 mod camera;
+mod choices;
 mod drive;
 mod fly;
 mod input;
 mod overlay;
 mod panel;
+mod sound;
 mod stage;
 mod tour;
 mod window;
@@ -16,6 +18,10 @@ pub struct Options {
     /// Lets the test driver drive until a key is pressed.
     watch: bool,
     winter_ridge: bool,
+    /// Closes the window after so many seconds and tells how even the pictures were. 0 keeps it open.
+    seconds: f32,
+    /// Instead of what the player chose.
+    volume: Option<f32>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -33,5 +39,5 @@ fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|a| a == "panels") {
         return tour::panels(&from, &to, hour);
     }
-    window::run(Options { from, to, hour, watch: args.iter().any(|a| a == "--watch"), winter_ridge: args.iter().any(|a| a == "--winter-ridge") })
+    window::run(Options { from, to, hour, watch: args.iter().any(|a| a == "--watch"), winter_ridge: args.iter().any(|a| a == "--winter-ridge"), seconds: number("--seconds", "0")?, volume: number("--volume", "-1").ok().filter(|v| *v >= 0.) })
 }

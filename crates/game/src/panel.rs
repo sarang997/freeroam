@@ -1,5 +1,6 @@
 //! Atlas's panels over the picture: title, buttons, guide, map, light and air, and the frame inspector.
-use crate::stage::{Bookmark, Sky, Stage};
+use crate::choices::Choices;
+use crate::stage::{Bookmark, Sky, Stage, TRUCKS};
 use egui::{self as e, pos2, vec2, Align2, Color32 as C, RichText as R};
 use glam::DVec2;
 use render::ground::Study;
@@ -53,6 +54,12 @@ pub struct Panel {
     stats: bool,
     hidden: bool,
     search: String,
+    /// Whether a place on the map puts the truck there, rather than the free camera.
+    driving: bool,
+    /// Where the truck goes with the next picture, so that this one can say so.
+    going: Option<(f64, f64, String)>,
+    notice: Option<(String, f32)>,
+    pub choices: Choices,
     chart: e::TextureHandle,
     /// How far the flight up the valley has come, from 0 to 1.
     pub flight: Option<f64>,
@@ -101,6 +108,10 @@ impl Panel {
             stats: false,
             hidden: false,
             search: String::new(),
+            driving: true,
+            going: None,
+            notice: None,
+            choices: Choices::default(),
             chart: ctx.load_texture("Relief map", chart(land), Default::default()),
             flight: None,
             bookmark: None,
@@ -134,6 +145,7 @@ impl Panel {
                 self.toggle_flight();
                 self.map = false;
             }
+            KeyN => self.mute(),
             KeyB => self.bookmark = Some(stage.bookmark()),
             // While driving, R puts the truck back on the road.
             KeyR if stage.fly.is_some() => self.recall(stage),
@@ -164,6 +176,47 @@ impl Panel {
         }
     }
 
+    fn mute(&mut self) {
+        let c = &mut self.choices;
+        c.muted = !c.muted;
+        if !c.muted && c.volume == 0. {
+            c.volume = 0.5;
+        }
+    }
+
+    /// Takes the truck or the camera to a place on the map.
+    fn travel(&mut self, stage: &mut Stage, x: f64, z: f64, place: Option<usize>) {
+        if self.driving {
+            let name = place.map_or("the road there".into(), |k| stage.drive.land.data.places[k].name.clone());
+            self.leave(|| {});
+            self.going = Some((x, z, name));
+        } else {
+            self.leave(|| match place {
+                Some(place) => {
+                    stage.visit(place);
+                }
+                None => stage.jump(x, z),
+            });
+        }
+    }
+
+    /// Says something in the middle of the picture for a while.
+    fn say(&mut self, ctx: &e::Context, dt: f32) {
+        let text = match (&self.going, &mut self.notice) {
+            (Some((_, _, name)), _) => format!("Taking the truck to {name}…"),
+            (None, Some((text, left))) => {
+                *left -= dt;
+                let text = text.clone();
+                if *left <= 0. {
+                    self.notice = None;
+                }
+                text
+            }
+            _ => return,
+        };
+        e::Area::new("notice".into()).anchor(Align2::CENTER_CENTER, [0., 0.]).show(ctx, |ui| glass().show(ui, |ui| ui.label(R::new(text).size(18.))));
+    }
+
     fn toggle_flight(&mut self) {
         self.flight = if self.flight.is_some() { None } else { Some(0.) };
     }
@@ -175,6 +228,12 @@ impl Panel {
             self.mean = self.elapsed / self.samples as f32;
             (self.elapsed, self.samples) = (0., 0);
         }
+        // The last picture said where to.
+        if let Some((x, z, _)) = self.going.take() {
+            if !stage.set_off(x, z) {
+                self.notice = Some(("There is no road anywhere near that place".into(), 3.));
+            }
+        }
         self.frames[self.count % FRAMES] = info.dt * 1000.;
         self.count += 1;
         if let Some(u) = &mut self.flight {
@@ -184,6 +243,7 @@ impl Panel {
                 self.flight = None;
             }
         }
+        self.say(ctx, info.dt);
         if self.hidden {
             return;
         }
@@ -242,6 +302,9 @@ impl Panel {
                     }
                     if button(ui, if self.flight.is_some() { "Stop   V" } else { "Flight   V" }, self.flight.is_some()) {
                         self.toggle_flight();
+                    }
+                    if button(ui, if self.choices.muted { "Muted   N" } else { "Sound   N" }, false) {
+                        self.mute();
                     }
                     if button(ui, "Stats   I", self.stats) {
                         self.stats = !self.stats;
@@ -316,23 +379,41 @@ impl Panel {
                     if let Some(p) = response.interact_pointer_pos() {
                         let v = (p - rect.min) / size;
                         let at = corner + extent * DVec2::new(v.x.into(), v.y.into());
-                        self.leave(|| stage.jump(at.x, at.y));
+                        self.travel(stage, at.x, at.y, None);
                     }
                 }
                 ui.vertical(|ui| {
                     ui.set_width(235.);
-                    ui.label(tag(&format!("{} DESTINATIONS", land.data.places.len())));
+                    ui.label(tag("YOUR TRUCK"));
+                    ui.horizontal(|ui| {
+                        for (k, (name, [r, g, b])) in TRUCKS.into_iter().enumerate() {
+                            let chosen = self.choices.truck == k;
+                            let (rect, seen) = ui.allocate_exact_size(vec2(39., 26.), e::Sense::click());
+                            ui.painter().rect(rect, 6., C::from_rgb(r, g, b), e::Stroke::new(2., if chosen { TEXT } else { C::from_white_alpha(30) }), e::StrokeKind::Inside);
+                            ui.data_mut(|d| d.insert_temp(e::Id::new(name), rect));
+                            if seen.on_hover_text(name).clicked() {
+                                self.choices.truck = k;
+                                stage.choose(k);
+                            }
+                        }
+                    });
+                    ui.label(tag(&format!("{} PLACES TO START OR VISIT", land.data.places.len())));
+                    ui.horizontal(|ui| {
+                        for (name, driving) in [("Drive from there", true), ("Fly there", false)] {
+                            if button(ui, name, self.driving == driving) {
+                                self.driving = driving;
+                            }
+                        }
+                    });
                     let field = ui.add(e::TextEdit::singleline(&mut self.search).hint_text("Search by name").desired_width(229.));
                     ui.data_mut(|d| d.insert_temp(e::Id::new("search"), field.rect));
                     let query = self.search.trim().to_lowercase();
-                    e::ScrollArea::vertical().max_height(h - 110.).auto_shrink([false, false]).show(ui, |ui| {
+                    e::ScrollArea::vertical().max_height((h - 214.).max(60.)).auto_shrink([false, false]).show(ui, |ui| {
                         for (id, p) in land.data.places.iter().enumerate().filter(|(_, p)| p.name.to_lowercase().contains(&query)) {
                             let row = ui.selectable_label(false, format!("{}   ·   {}", p.name, p.kind.name()));
                             ui.data_mut(|d| d.insert_temp(e::Id::new(&p.name), row.rect));
                             if row.clicked() {
-                                self.leave(|| {
-                                    stage.visit(id);
-                                });
+                                self.travel(stage, p.x, p.z, Some(id));
                             }
                         }
                     });
@@ -346,7 +427,7 @@ impl Panel {
                     });
                 });
             });
-            ui.label(small("Click anywhere to fly there   /   Red is the truck   /   Roads © OpenStreetMap contributors"));
+            ui.label(small("Click a place or anywhere on the map   /   The dot is the truck   /   Roads © OpenStreetMap contributors"));
             ui.label(small("Copernicus DEM · DLR / Airbus / EU / ESA    Land cover · ESA WorldCover 2021"));
         });
     }
@@ -381,6 +462,11 @@ impl Panel {
                 ui.add(e::Slider::new(&mut sky.clouds, 0.0..=1.).text("Clouds"));
                 ui.add(e::Slider::new(&mut sky.wind, 0.0..=1.).text("Wind"));
                 ui.add(e::Slider::new(&mut sky.snow, 1200.0..=6600.).text("Snow m"));
+                ui.separator();
+                ui.label(tag("SOUND"));
+                if ui.add(e::Slider::new(&mut self.choices.volume, 0.0..=1.).text("Volume")).changed() {
+                    self.choices.muted = self.choices.volume == 0.;
+                }
                 ui.separator();
                 ui.label(tag("RENDERER"));
                 ui.horizontal_wrapped(|ui| {
