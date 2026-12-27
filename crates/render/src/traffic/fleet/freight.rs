@@ -6,54 +6,15 @@ const BLUE: Mat = solid(0x116d8a);
 const WOOD: Mat = solid(0x984319);
 const GREEN: Mat = solid(0x00614c);
 
-pub(super) fn build(m: &mut Builder) {
+pub(super) fn build(m: &mut Builder, enclosed: bool) {
     m.skirts(Goods, 1.165, -3.715, 3.715, 0.55, 1.147, DARK);
     m.block(v(0., 1.177, -1.185), v(2.39, 0.16, 5.197), WOOD);
-    m.block(v(0., 1.829, -1.183), v(2.288, 1.184, 5.18), RED);
-    m.shell(
-        &[
-            [2.42, 1.165, -3.767, 1.398, 0.081],
-            [2.66, 1.186, -3.77, 1.37, 0.111],
-            [3.058, 0.941, -3.63, 1.26, 0.148],
-            [3.211, 0.408, -3.574, 1.204, 0.179],
-        ],
-        solid(0x36545b),
-    );
-    for s in SIDES {
-        let side = |y, z| v(s * 1.16, y, z);
-        m.side(side(1.84, -1.176), 5.178, 1.084, WOOD);
-        m.side(side(1.23, -1.176), 5.178, 0.075, GOLD);
-        for i in 0..6 {
-            let z = 0.962 - i as f32 * 0.853;
-            m.side(
-                v(s * 1.17, 1.852, z),
-                0.794,
-                1.025,
-                if i % 2 == 0 { BLUE } else { GREEN },
-            );
-            m.side(v(s * 1.176, 1.85, z), 0.722, 0.85, RED);
-            m.side(v(s * 1.18, 1.85, z), 0.707, 0.417, sign(52 + i % 4));
-            for y in [1.47, 2.224] {
-                m.side(v(s * 1.187, y, z), 0.74, 0.098, sign(48 + i % 4));
-            }
-            if m.fine {
-                let tie = solid(0xc4a06a);
-                let a = v(s * 1.192, 2.663, z - 0.254);
-                let b = v(s * 0.95, 3.072, z);
-                let c = v(s * 0.409, 3.223, z);
-                m.bar(v(s * 1.208, 2.345, z - 0.4), a, 0.027, tie);
-                m.bar(a, b, 0.027, tie);
-                m.bar(b, c, 0.027, tie);
-                m.bar(c, v(0., 3.223, z), 0.027, tie);
-                m.block(v(1.178 * s, 1.854, z - 0.404), v(0.048, 1.22, 0.048), GOLD);
-            }
-        }
-        m.side(v(s * 1.2, 2.41, -1.185), 5.18, 0.07, BLUE);
-        m.block(v(1.14 * s, 0.664, -0.071), v(0.09, 0.133, 2.48), GOLD);
-        for z in [-3.53, -1., 0.89, 3.39] {
-            m.side(v(1.199 * s, 1.216, z), 0.111, 0.063, AMBER);
-        }
+    if enclosed {
+        box_body(m);
+    } else {
+        canvas(m);
     }
+    chassis(m);
     m.shell(
         &[
             [1.13, 1.174, 1.48, 3.798, 0.083],
@@ -127,7 +88,12 @@ pub(super) fn build(m: &mut Builder) {
     m.mirrors(1.17, 2.12, 3.47, true);
     m.block(v(0., 0.958, -3.721), v(2.33, 0.414, 0.144), BLUE);
     m.block(v(0., 0.627, -3.745), v(2.32, 0.111, 0.111), GOLD);
-    m.end(v(0., 1.852, -3.782), 2.291, 1.139, GOLD);
+    m.end(
+        v(0., 1.852, -3.782),
+        2.291,
+        1.139,
+        if enclosed { WHITE } else { GOLD },
+    );
     m.end(v(0., 2.285, -3.794), 2.196, 0.191, sign(51));
     for s in SIDES {
         m.end(
@@ -148,4 +114,142 @@ pub(super) fn build(m: &mut Builder) {
     }
     m.end(v(0., 1.487, -3.799), 2.193, 0.218, sign(40));
     m.plate(-3.81, 0.946, true);
+}
+
+fn canvas(m: &mut Builder) {
+    m.block(v(0., 1.829, -1.183), v(2.288, 1.184, 5.18), RED);
+    m.shell(
+        &[
+            [2.42, 1.165, -3.767, 1.398, 0.081],
+            [2.66, 1.186, -3.77, 1.37, 0.111],
+            [3.058, 0.941, -3.63, 1.26, 0.148],
+            [3.211, 0.408, -3.574, 1.204, 0.179],
+        ],
+        solid(0x36545b),
+    );
+    for s in SIDES {
+        let side = |y, z| v(s * 1.16, y, z);
+        m.side(side(1.84, -1.176), 5.178, 1.084, WOOD);
+        m.side(side(1.23, -1.176), 5.178, 0.075, GOLD);
+        for i in 0..6 {
+            let z = 0.962 - i as f32 * 0.853;
+            m.side(
+                v(s * 1.17, 1.852, z),
+                0.794,
+                1.025,
+                if i % 2 == 0 { BLUE } else { GREEN },
+            );
+            m.side(v(s * 1.176, 1.85, z), 0.722, 0.85, RED);
+            m.side(v(s * 1.18, 1.85, z), 0.707, 0.417, sign(52 + i % 4));
+            for y in [1.47, 2.224] {
+                m.side(v(s * 1.187, y, z), 0.74, 0.098, sign(48 + i % 4));
+            }
+            if m.fine {
+                let tie = solid(0xc4a06a);
+                let a = v(s * 1.192, 2.663, z - 0.254);
+                let b = v(s * 0.95, 3.072, z);
+                let c = v(s * 0.409, 3.223, z);
+                m.bar(v(s * 1.208, 2.345, z - 0.4), a, 0.027, tie);
+                m.bar(a, b, 0.027, tie);
+                m.bar(b, c, 0.027, tie);
+                m.bar(c, v(0., 3.223, z), 0.027, tie);
+                m.block(v(1.178 * s, 1.854, z - 0.404), v(0.048, 1.22, 0.048), GOLD);
+            }
+        }
+        m.side(v(s * 1.2, 2.41, -1.185), 5.18, 0.07, BLUE);
+        m.block(v(1.14 * s, 0.664, -0.071), v(0.09, 0.133, 2.48), GOLD);
+        for z in [-3.53, -1., 0.89, 3.39] {
+            m.side(v(1.199 * s, 1.216, z), 0.111, 0.063, AMBER);
+        }
+    }
+
+    // The ropes continue down the back of the load.
+    if m.fine {
+        for s in SIDES {
+            let tie = solid(0xdbb779);
+            let knot = v(s * 0.49, 2.66, -3.798);
+            m.bar(v(s * 0.97, 2.42, -3.804), knot, 0.031, tie);
+            m.bar(knot, v(-s * 0.32, 3.20, -3.617), 0.031, tie);
+        }
+    }
+}
+
+fn box_body(m: &mut Builder) {
+    // A refrigerated produce carrier with ribbed alloy walls, a cab-top
+    // condenser and twin locking doors rather than a tarp over the load.
+    let silver = solid(0xbcc6c6);
+    m.block(v(0., 2.21, -1.18), v(2.302, 1.993, 5.18), WHITE);
+    m.block(v(0., 2.998, 1.677), v(1.526, 0.362, 0.52), WHITE);
+    m.end(v(0., 3.009, 1.942), 1.368, 0.23, DARK);
+    for s in SIDES {
+        for y in [1.312, 3.118] {
+            m.side(v(s * 1.174, y, -1.18), 5.194, 0.116, PAINT);
+        }
+        for z in [-3.708, 1.338] {
+            m.side(v(s * 1.162, 2.21, z), 0.12, 1.989, STEEL);
+        }
+        m.side(v(s * 1.177, 2.213, -1.18), 4.937, 0.66, PAINT);
+        m.side(v(s * 1.182, 2.204, -1.18), 2.709, 0.47, sign(37));
+        m.side(v(s * 1.178, 1.729, -1.18), 4.913, 0.087, GOLD);
+        m.end(v(s * 0.565, 2.836, -3.782), 1.1, 0.55, sign(53));
+        if m.fine {
+            for i in 0..18 {
+                let z = -3.53 + i as f32 * 0.274;
+                m.side(v(s * 1.157, 2.196, z), 0.035, 1.807, silver);
+            }
+            for x in [0.065, 1.065] {
+                m.block(v(s * x, 2.209, -3.822), v(0.041, 1.897, 0.045), STEEL);
+                for y in [1.37, 2.44, 3.092] {
+                    m.end(v(s * x, y, -3.852), 0.079, 0.11, CHROME);
+                }
+            }
+            for j in 0..3 {
+                m.end(
+                    v(s * 0.367, 2.941 + 0.07 * j as f32, 1.948),
+                    0.575,
+                    0.019,
+                    silver,
+                );
+            }
+        }
+    }
+}
+
+fn chassis(m: &mut Builder) {
+    for s in SIDES {
+        // Rubber mudflaps, reflective bands, tool lockers and a pair of
+        // steel side guards between axles. Keep the wheel arches clear.
+        m.block(v(s * 0.909, 0.535, -2.773), v(0.563, 0.709, 0.05), BLACK);
+        m.end(v(s * 0.909, 0.25, -2.811), 0.493, 0.057, WHITE);
+        m.block(v(s * 0.926, 0.792, -0.25), v(0.386, 0.584, 1.85), STEEL);
+        if !m.fine {
+            continue;
+        }
+        m.end(v(s * 0.91, 0.424, -2.81), 0.43, 0.19, sign(52));
+        for z in [-1.1, 0.546] {
+            m.block(v(s * 1.136, 0.752, z), v(0.058, 0.68, 0.071), DARK);
+        }
+        m.block(v(s * 1.18, 0.472, -0.069), v(0.063, 0.079, 2.523), CHROME);
+        // Cab grab rail, latch, steps and front bumper reflectors.
+        m.side(v(s * 1.203, 1.531, 1.757), 0.224, 0.072, CHROME);
+        m.bar(
+            v(s * 1.207, 1.2, 1.532),
+            v(s * 1.207, 2.22, 1.532),
+            0.035,
+            CHROME,
+        );
+        for y in [0.422, 0.623] {
+            m.block(v(s * 1.089, y, 2.96), v(0.20, 0.052, 0.50), CHROME);
+        }
+        m.end(v(s * 1.08, 0.678, 3.818), 0.083, 0.125, AMBER);
+        for i in 0..4 {
+            let x = s * (0.75 + 0.116 * i as f32);
+            m.bar(
+                v(x, 0.53, 3.786),
+                v(x + s * 0.027, 0.284 + 0.045 * (i % 2) as f32, 3.755),
+                0.049,
+                BLACK,
+            );
+        }
+    }
 }

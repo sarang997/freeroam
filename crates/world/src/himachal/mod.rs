@@ -18,6 +18,8 @@ pub mod roads;
 pub mod signs;
 pub mod establishments;
 pub mod sites;
+mod parked;
+pub use parked::*;
 pub mod street;
 pub mod things;
 

@@ -85,6 +85,7 @@ impl Drive {
         let mut flow = RoadTraffic::new(self.land.clone(), &mut self.sim);
         flow.varied_drivers = true;
         flow.bus_service = (5.5..21.).contains(&hour);
+        flow.set_traffic_hour(hour.into());
         flow.bustle = bustle(hour.into(), self.now.at.y);
         self.flow = Some(flow);
         self.gather();
@@ -126,6 +127,7 @@ impl Drive {
         let altitude = self.land.height_at(gaze.eye.x, gaze.eye.z, &[]);
         self.hour = hour;
         let Some(flow) = &mut self.flow else { return };
+        flow.set_traffic_hour(hour.into());
         flow.bustle = bustle(hour.into(), altitude);
         flow.grip = 1. - 0.45 * f64::from(slippery);
         flow.bus_service = (5.5..21.).contains(&hour);

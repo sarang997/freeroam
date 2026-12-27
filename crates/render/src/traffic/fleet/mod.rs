@@ -1,6 +1,7 @@
 //! Regional bodies share axle positions, springs, lamps and physics with
 //! the six traffic classes. Meshes are built only when the layer is loaded.
 mod coach;
+mod express;
 mod freight;
 mod light;
 pub(super) mod parking;
@@ -15,15 +16,17 @@ pub(super) enum Body {
     Taxi,
     Compact,
     Tourer,
+    Express,
+    Parcel,
 }
 use Body::*;
-const CATALOGUE: [Body; 5] = [LocalBus, Goods, Taxi, Compact, Tourer];
+const CATALOGUE: [Body; 7] = [LocalBus, Goods, Taxi, Compact, Tourer, Express, Parcel];
 pub(super) const COUNT: usize = CATALOGUE.len() * 2;
 impl Body {
     fn class(self) -> usize {
         match self {
-            LocalBus => 0,
-            Goods => 1,
+            LocalBus | Express => 0,
+            Goods | Parcel => 1,
             Taxi | Tourer => 2,
             Compact => 3,
         }
@@ -34,9 +37,10 @@ impl Body {
     /// Centre of the lens on the +X side, in body coordinates.
     pub fn lens(self, front: bool) -> Vec3 {
         match (self, front) {
+            (Express, _) => v(0.94, 0.935, if front { 4.81 } else { -4.81 }),
             (LocalBus, _) => v(0.91, 0.886, if front { 4.84 } else { -4.84 }),
-            (Goods, true) => v(0.873, 1.02, 3.85),
-            (Goods, false) => v(0.908, 0.986, -3.82),
+            (Goods | Parcel, true) => v(0.873, 1.02, 3.85),
+            (Goods | Parcel, false) => v(0.908, 0.986, -3.82),
             (Taxi, true) => v(0.55, 0.869, 2.18),
             (Taxi, false) => v(0.765, 0.74, -2.18),
             (Compact, true) => v(0.48, 0.57, 1.86),
@@ -52,7 +56,8 @@ impl Body {
         };
         match self {
             LocalBus => coach::build(&mut m),
-            Goods => freight::build(&mut m),
+            Goods | Parcel => freight::build(&mut m, self == Parcel),
+            Express => express::build(&mut m),
             _ => light::build(&mut m, self),
         }
         m.mesh
@@ -62,8 +67,10 @@ impl Body {
         let hills = height * world::REAL_HEIGHT > 900.;
         let pick = (key >> 8) % 100;
         match class {
-            0 if pick < if hills { 70 } else { 38 } => Some(LocalBus),
-            1 if pick < 66 => Some(Goods),
+            0 if pick < if hills { 59 } else { 30 } => Some(LocalBus),
+            0 => Some(Express),
+            1 if pick < 69 => Some(Goods),
+            1 => Some(Parcel),
             2 if pick < if hills { 43 } else { 20 } => Some(Taxi),
             2 if pick < if hills { 80 } else { 65 } => Some(Tourer),
             3 if pick < if hills { 71 } else { 52 } => Some(Compact),
@@ -72,6 +79,8 @@ impl Body {
     }
     pub fn finish(self, ride: &mut Ride, key: u32) {
         let palette: &[u32] = match self {
+            Express => &[0x06589f, 0x3f206d, 0x03385f, 0x961843, 0x00796f],
+            Parcel => &[0xdd6234, 0x0d7d80, 0x3676a1, 0xa82323, 0xa55b28],
             LocalBus => &[0x007349, 0x0b6546, 0x147457, 0x00614e],
             Goods => &[0x137994, 0xc43823, 0xe37224, 0x1a846a, 0x3274ac],
             Taxi => &[0xfff5db, 0xf3f2ed, 0xd9d3c6, 0xf9f9f5],
@@ -81,7 +90,11 @@ impl Body {
             Tourer => &[0xb9c4c5, 0xf5f5ef, 0x595753, 0x854239, 0xb5afa3, 0xf9f9eb],
         };
         ride.paint = super::ride::linear(palette[key as usize % palette.len()]);
-        ride.dirt *= if self == Goods { 0.7 } else { 0.45 };
+        ride.dirt *= if matches!(self, Goods | Parcel) {
+            0.7
+        } else {
+            0.45
+        };
     }
 }
 pub fn meshes() -> impl Iterator<Item = Mesh> {

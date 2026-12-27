@@ -272,7 +272,7 @@ impl TrafficLayer {
                     let shape = ride.variant.map_or(car.name * 2, fleet::Body::mesh);
                     self.sorted.push((shape + level, part(body, 0.)));
                     if ride.trim < 3 && (v == 0 || far < WHEEL_SHADOWS) {
-                        let load = match car.name { 0 => Some(0), 2 if ride.variant != Some(fleet::Body::Tourer) => Some(1), 4 => Some(2), _ => None };
+                        let load = match car.name { 0 if ride.variant != Some(fleet::Body::Express) => Some(0), 2 if ride.variant != Some(fleet::Body::Tourer) => Some(1), 4 => Some(2), _ => None };
                         if let Some(n) = load {
                             self.sorted.push((LOADS + n, part(body, 0.)));
                         }

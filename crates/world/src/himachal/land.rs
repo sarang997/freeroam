@@ -361,6 +361,7 @@ pub struct Land {
     /// Whether houses gather in clusters with irregular plans. See `enliven`.
     pub organic: bool,
     /// Made when somebody first asks: see `sites_of`, `sign_book` and `RoadNet`.
+    pub(super) parked: OnceLock<super::parked::ParkedTiles>,
     pub(super) sites: OnceLock<super::sites::SiteBook>,
     pub(super) signs: OnceLock<super::signs::SignStore>,
     pub(super) graph: OnceLock<super::net::RoadGraph>,
@@ -392,6 +393,7 @@ impl Land {
             road_index: LineIndex::new::<RoadLine>(&[], 64.0),
             river_index: LineIndex::new(&data.rivers, 128.0),
             data,
+            parked: OnceLock::new(),
             sites: OnceLock::new(),
             signs: OnceLock::new(),
             graph: OnceLock::new(),

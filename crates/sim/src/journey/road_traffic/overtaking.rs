@@ -232,6 +232,15 @@ impl Scene {
         let want = self.free(v, line, i);
         let slow = front.speed * way;
         let standing = slow < 0.6;
+        // At a blockage, let the head of the queue use the next oncoming
+        // gap. Cutting in behind a driver who is edging out can pin both.
+        if front.user.is_some() && !front.fixed && slow < 2.5 && speed < 3.5
+            && self.guests.iter().any(|g| g.fixed && g.road == v.road as i32
+                && (0.0..42.0).contains(&((g.s - front.s) * way))
+                && (g.aside * way - own).abs() < g.half_width + v.being.half_width) {
+            v.held = 0.;
+            return;
+        }
         // Behind a truck they stop further away, to have room to steer out.
         let more = if standing && front.guest { 6.0 } else { 0.0 };
         let reach = 11.0 + more + speed * 0.9 + (speed - slow).max(0.0) * (1.5 + 2.0 * nature.eager);
@@ -239,7 +248,14 @@ impl Scene {
             v.held = (v.held - 0.5).max(0.0);
             return;
         }
-        v.held += 0.55;
+        // At the head, check openings promptly. Sight, oncoming traffic
+        // and the available merge space still have to permit the pass.
+        if standing && front.guest && front.fixed && ahead.gap < 18.0 {
+            v.mull = v.mull.min(0.22);
+            v.held += 0.22;
+        } else {
+            v.held += 0.55;
+        }
         // A bus at its stop or a queue starts again by itself, which some cannot wait for.
         let bear = if standing && front.fixed { 0.8 } else if standing { (4.5 - 3.6 * nature.eager) * if v.kind.width < 1.0 { 0.35 } else { 1.0 } } else { nature.bear };
         let flying = speed - slow > 3.0 && nature.eager > 0.5;

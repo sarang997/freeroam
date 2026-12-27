@@ -1,6 +1,7 @@
 //! Everyone else on the roads of the journey.
 mod nature;
 mod overtaking;
+mod queues;
 mod visits;
 mod yard;
 
@@ -436,6 +437,7 @@ pub struct RoadTraffic {
     pub walkers: Vec<Being>,
     /// 0 to 1, for how busy the hour is.
     pub bustle: f64,
+    peak: f64,
     /// Share of dry grip that is left, which makes drivers careful.
     pub grip: f64,
     /// Place in the world that traffic gathers around, if it is not the first truck.
@@ -497,6 +499,7 @@ impl RoadTraffic {
             rocks: Vec::with_capacity(16),
             walkers: Vec::with_capacity(48),
             bustle: 1.0,
+            peak: 0.,
             grip: 1.0,
             focus: None,
             gaze: None,
@@ -773,7 +776,7 @@ impl RoadTraffic {
         });
         // Those who stand beside the road are not on it.
         let resting = self.vehicles.iter().filter(|v| v.here && v.parked()).count();
-        self.wanted = (self.vehicles.len() - 3).min(js_round(sum * self.bustle) as usize + resting);
+        self.wanted = (self.vehicles.len() - 3).min(js_round(sum * self.bustle * (1. + self.extra_demand(x, z))) as usize + resting);
     }
 
     /// Tries once to put a vehicle on the road somewhere between two distances from a place.
@@ -799,7 +802,11 @@ impl RoadTraffic {
             return;
         }
         let name = pick(kind, line.y[i] * REAL_HEIGHT, chance(3));
-        self.spawn(sim, road, i, name, None);
+        let paired = self.peak > 0. && matches!(name, VehicleName::Bus | VehicleName::Lorry)
+            && chance(13) < self.extra_demand(x, z) * 1.75;
+        if let Some(lead) = self.spawn(sim, road, i, name, None).filter(|_| paired) {
+            self.follower(sim, lead, i, (x, z), from..=to);
+        }
     }
 
     /// On a cut, let a scheduled bus already be on its way. During play
@@ -825,30 +832,30 @@ impl RoadTraffic {
             if distance < (if cut { FRONT } else { HIDDEN }) || distance > BORN[1] { continue; }
             if !cut && distance < FAINT && self.gaze.is_some_and(|g| !g.misses(&land, line.x[i], line.y[i], line.z[i])) { continue; }
             self.luck += 1;
-            if self.spawn(sim, road, i, VehicleName::Bus, Some(stop.side)) {
+            if self.spawn(sim, road, i, VehicleName::Bus, Some(stop.side)).is_some() {
                 self.next_service = self.scene.tick.saturating_add(60 * 105);
                 return;
             }
         }
     }
 
-    fn spawn(&mut self, sim: &mut SimWorld, road: usize, i: usize, name: VehicleName, service: Option<Way>) -> bool {
+    fn spawn(&mut self, sim: &mut SimWorld, road: usize, i: usize, name: VehicleName, direction: Option<Way>) -> Option<usize> {
         let chance = |k: i32| hash2(self.luck, k, 941);
         let scene = &self.scene;
         let line = &scene.land.roads[road];
         let kind = line.kind[i];
-        let Some(at) = self.vehicles.iter().position(|u| !u.here && u.name == name) else { return false };
+        let at = self.vehicles.iter().position(|u| !u.here && u.name == name)?;
 
         let lanes = ROAD_SHAPES[kind as usize].lanes;
         let v = &mut self.vehicles[at];
-        v.dir = service.unwrap_or_else(|| if chance(4) < 0.5 { 1 } else { -1 });
-        v.lane = if service.is_some() { lanes.len() - 1 } else { (chance(5) * lanes.len() as f64) as usize };
+        v.dir = direction.unwrap_or_else(|| if chance(4) < 0.5 { 1 } else { -1 });
+        v.lane = if direction.is_some() { lanes.len() - 1 } else { (chance(5) * lanes.len() as f64) as usize };
         v.road = road;
         v.along = i as f64 * ROAD_STEP;
         v.out = lanes[v.lane];
         // Some never get where they were going.
         let heavy = matches!(name, VehicleName::Lorry | VehicleName::Bus);
-        v.broken = service.is_none() && (RoadKind::FourLane..=RoadKind::Hill).contains(&kind) && heavy && chance(6) < 0.05 && line.built[i] == Built::Open && line.lay[i] == 0.0;
+        v.broken = direction.is_none() && (RoadKind::FourLane..=RoadKind::Hill).contains(&kind) && heavy && chance(6) < 0.05 && line.built[i] == Built::Open && line.lay[i] == 0.0;
         if v.broken {
             v.out = f64::from(line.paved[i]) - v.kind.width / 2.0 + 0.35;
         }
@@ -857,7 +864,7 @@ impl RoadTraffic {
         v.haste = 0.86 + chance(7) * 0.28;
         v.stretch = scene.crossings.stretch_at(road, v.along);
         if v.lively() && scene.stub(v.stretch, v.dir) {
-            return false;
+            return None;
         }
         (v.turn, v.halt, v.chosen, v.called) = (None, None, Chosen::Nothing, 0);
         v.passing = false;
@@ -871,7 +878,7 @@ impl RoadTraffic {
         let meets = |o: &Being| (o.x - own.x).abs() < room + o.half_length && (o.z - own.z).abs() < room + o.half_length && (o.y - own.y).abs() < 6.0;
         // Everyone else as last seen, and the other vehicles as they are now.
         if scene.beings.iter().any(|o| o.user.is_none() && meets(o)) || self.vehicles.iter().any(|u| u.here && meets(&u.being)) {
-            return false;
+            return None;
         }
         let v = &mut self.vehicles[at];
         if !v.broken {
@@ -886,7 +893,7 @@ impl RoadTraffic {
         scene.note(v);
         (v.position, v.rotation) = scene.pose(v);
         v.jumps += 1;
-        true
+        Some(at)
     }
 }
 
@@ -1345,7 +1352,8 @@ impl Scene {
                 a = a.min(self.head_on(v, o, gap));
             } else {
                 let squeeze = room / gap.max(0.3);
-                a -= launch * squeeze * squeeze;
+                let roll = if lively { queues::departure(v, o, gap, speed, lead, self.grip) } else { 0. };
+                a -= launch * squeeze * squeeze * (1. - roll);
                 if lively && o.guest && lead > 0.6 {
                     // Somebody cut in. As long as that one drives on, easing off opens the gap again, and only what is
                     // needed to match its speed takes more than that.
@@ -1476,11 +1484,19 @@ impl Scene {
                 return own.max(edge + 0.45);
             }
             for g in &self.guests {
-                // Something that is parked is driven round, on the other side.
-                if g.road != v.road as i32 || g.fixed {
+                if g.road != v.road as i32 { continue; }
+                let ahead = (g.s - v.along) * way;
+                if g.fixed {
+                    // Leave a corridor beside an obstruction in the opposite
+                    // lane before the waiting driver has to pull out. Stay
+                    // inside the pavement, and leave narrow bends alone.
+                    if v.lively() && (-10.0..62.0).contains(&ahead) && edge > own
+                        && g.aside * way < -0.5 && g.aside * way + g.half_width > -own
+                        && line.built[i] == Built::Open && line.bend[i].abs() < 0.025 {
+                        own = own.max(edge - 0.16);
+                    }
                     continue;
                 }
-                let ahead = (g.s - v.along) * way;
                 if ahead > -4.0 && ahead < 30.0 && g.speed * way < 2.0 && (g.aside * way).abs() < v.kind.width / 2.0 + 1.1 {
                     own = own.max(edge + 0.3);
                 }

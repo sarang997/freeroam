@@ -405,3 +405,54 @@ fn whoever_is_cut_up_brakes_as_hard_as_tyres_can_and_no_harder() {
     }
     assert!(tried > 9, "{tried}");
 }
+
+#[test]
+fn rush_hour_builds_moving_queues_without_a_player_blockade() {
+    let land = land();
+    let mut sampled = [0; 2];
+    let mut following = [0; 2];
+    for (k, hour) in [13., 9.].into_iter().enumerate() {
+        for town in ["Kullu", "Bhuntar", "Manali"] {
+            let mut j = beside(&land, town, hour, 7);
+            j.flow.set_traffic_hour(hour);
+            let p = &land.data.places.iter().find(|p| p.name == town).unwrap();
+            j.flow.focus = Some((p.x, p.z));
+            j.flow.settle(&mut j.sim, p.x, p.z);
+            let mut held = vec![0; j.flow.vehicles.len()];
+            for t in 0..120 * 60 {
+                j.step(PARKED, false);
+                if t % 60 != 0 {
+                    continue;
+                }
+                assert!(j.flow.active() <= j.flow.vehicles.len());
+                for v in j.flow.vehicles.iter().filter(|v| v.here && !v.broken && v.halt.is_none()) {
+                    sampled[k] += 1;
+                    held[v.index] = if v.speed() < 0.25 { held[v.index] + 1 } else { 0 };
+                    assert!(held[v.index] < 60, "stuck in {town} at {hour}");
+                    if !(1.0..10.).contains(&v.speed()) || v.passing {
+                        continue;
+                    }
+                    let behind = j
+                        .flow
+                        .vehicles
+                        .iter()
+                        .filter(|o| {
+                            o.here
+                                && o.road == v.road
+                                && o.dir == v.dir
+                                && !o.passing
+                                && ((o.out - v.out).abs() < 1.1)
+                                && (0.1..42.).contains(&((v.along - o.along) * v.way()))
+                                && o.speed() < 11.
+                        })
+                        .count();
+                    if behind >= 2 {
+                        following[k] += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("vehicle seconds {sampled:?}, moving queues of three or more {following:?}");
+    assert!(sampled[1] > sampled[0] && following[1] > following[0]);
+}

@@ -87,6 +87,10 @@ for i in range(56,64):
         rect(0,j,255,j,(32+j//2,45+j//2,53+j//2))
     rect(0,52,255,63,"#111820")
     if i==56:continue
+    if i==60:
+        cell(i, "#101a21")
+        write("V O L V O","#edf2ef",235,39,"Arial Bold")
+        continue
     for j,u in enumerate({57:[62],58:[61,190],59:[124],60:[75,190],61:[180],62:[70,171],63:[119]}[i]):
         w = 17 if i in [57,58] else 25
         h = 17+(i*3+j*7)%9

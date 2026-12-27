@@ -285,11 +285,22 @@ pub fn things_on(land: &Land, tx: i32, tz: i32, ground: &Survey, open: &[OpenTun
         }
     }
     // Customers may stand across the edge from their shop.
-    let street = street_on(land, x0, z0, TILE, &around);
+    let mut street = street_on(land, x0, z0, TILE, &around);
+    if land.organic {
+        // The native town draws poles and shelters, but not the legacy
+        // people, cattle, signs and site shells. Live agents own their bodies.
+        street.models.retain(|m| m.model == crate::ModelName::Shelter);
+        street.sites.clear();
+        if let Some(cars) = super::parked_tiles(land).get(&(tx, tz)) {
+            boxes.extend(cars.iter().enumerate().map(|(i, car)| car.solid(format!("{name},car{i}"))));
+        }
+    }
     street_solids(&street, &name, &mut boxes);
     for e in establishments_of(land).iter().filter(|e| e.x >= x0 && e.x < x0 + TILE && e.z >= z0 && e.z < z0 + TILE) {
         e.solids(&name, &mut boxes);
     }
-    sign_solids(&sign_book(land).within(x0, z0, x0 + TILE, z0 + TILE), &name, &mut boxes);
+    if !land.organic {
+        sign_solids(&sign_book(land).within(x0, z0, x0 + TILE, z0 + TILE), &name, &mut boxes);
+    }
     TileThings { plants, homes, items, street, boxes }
 }
