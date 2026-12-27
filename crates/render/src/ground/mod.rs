@@ -90,14 +90,18 @@ pub struct GroundLayer {
     corners: w::Buffer,
     group: w::BindGroup,
     near: w::RenderPipeline,
+    /// For patches that a tunnel is cut into.
+    open: w::RenderPipeline,
     far: w::RenderPipeline,
     shadow: w::RenderPipeline,
     /// Lowest and highest point of every patch that reads the far map.
     spans: HashMap<Key, (f32, f32)>,
     chosen: Vec<Key>,
     packed: Vec<Patch>,
-    /// For each picture: first patch, first patch of the far map, and the end.
-    ranges: [[u32; 3]; VIEWS],
+    /// For each picture: first patch, first one with a tunnel in it, first one of the far map, and the end.
+    ranges: [[u32; 4]; VIEWS],
+    /// Boxes around the ground that has to go for tunnels to be open.
+    pub gaps: Vec<[DVec3; 2]>,
     /// Real metres above the sea from which snow lies.
     pub snow_line: f32,
     pub study: Study,
@@ -172,6 +176,7 @@ impl GroundLayer {
             tracks,
             map: Arc::new(map),
             near: make(Kind::Opaque, Some("near_fragment")),
+            open: make(Kind::Opaque, Some("open_fragment")),
             far: make(Kind::Opaque, Some("far_fragment")),
             shadow: make(Kind::Shadow, None),
             scans,
@@ -182,7 +187,8 @@ impl GroundLayer {
             group,
             chosen: Vec::with_capacity(1024),
             packed: Vec::with_capacity(PATCHES),
-            ranges: [[0; 3]; VIEWS],
+            ranges: [[0; 4]; VIEWS],
+            gaps: vec![],
             snow_line: 3900.,
             study: Study::Land,
         }
@@ -206,7 +212,7 @@ impl GroundLayer {
 
     /// Patches in the picture, and patches that were left out because nobody looks at them.
     pub fn drawn(&self) -> (usize, usize) {
-        let n = (self.ranges[0][2] - self.ranges[0][0]) as usize;
+        let n = (self.ranges[0][3] - self.ranges[0][0]) as usize;
         (n, self.chosen.len().saturating_sub(n))
     }
 
@@ -231,15 +237,21 @@ impl Layer for GroundLayer {
         self.sheets.ask();
 
         let eye = DVec2::new(view.camera.eye.x, view.camera.eye.z);
-        let boxes: Vec<(Key, DVec3, DVec3)> = self.chosen.iter().map(|k| (*k, self.box_of(*k))).map(|(k, (lo, hi))| (k, lo, hi)).collect();
+        // Whole patches first, then those with a tunnel in them, then those of the far map.
+        let turn = |k: &Key, lo: &DVec3, hi: &DVec3| match usize::from(k.0) < SHEET_LEVELS {
+            true => usize::from(self.gaps.iter().any(|g| g[0].cmple(*hi).all() && g[1].cmpge(*lo).all())),
+            false => 2,
+        };
+        let boxes: Vec<(Key, DVec3, DVec3, usize)> = self.chosen.iter().map(|k| (*k, self.box_of(*k))).map(|(k, (lo, hi))| (k, lo, hi, turn(&k, &lo, &hi))).collect();
         self.packed.clear();
         for v in 0..VIEWS {
             let first = self.packed.len() as u32;
-            let mut middle = first;
-            for sheeted in [true, false] {
-                for (key, lo, hi) in &boxes {
+            let mut ends = [first; 3];
+            for (now, end) in ends.iter_mut().enumerate() {
+                let sheeted = now < 2;
+                for (key, lo, hi, turn) in &boxes {
                     let (level, x, z) = *key;
-                    if (usize::from(level) < SHEET_LEVELS) != sheeted || self.packed.len() == PATCHES {
+                    if *turn != now || self.packed.len() == PATCHES {
                         continue;
                     }
                     // Shadow maps reach 260 m, where only fine sheets lie.
@@ -258,11 +270,9 @@ impl Layer for GroundLayer {
                     };
                     self.packed.push(Patch { corner: (corner - eye).as_vec2().to_array(), width: width as f32, level: level.into(), sheet, road, first });
                 }
-                if sheeted {
-                    middle = self.packed.len() as u32;
-                }
+                *end = self.packed.len() as u32;
             }
-            self.ranges[v] = [first, middle, self.packed.len() as u32];
+            self.ranges[v] = [first, ends[0], ends[1], ends[2]];
         }
         core.queue.write_buffer(&self.patches, 0, bytemuck::cast_slice(&self.packed));
         let corner = (self.map.corner - eye).as_vec2();
@@ -276,13 +286,14 @@ impl Layer for GroundLayer {
     }
 
     fn cast(&self, pass: &mut w::RenderPass, cascade: usize) {
-        let [first, _, end] = self.ranges[cascade + 1];
+        let [first, _, _, end] = self.ranges[cascade + 1];
         self.paint(pass, &self.shadow, first..end);
     }
 
     fn draw(&self, pass: &mut w::RenderPass) {
-        let [first, middle, end] = self.ranges[0];
-        self.paint(pass, &self.near, first..middle);
+        let [first, open, middle, end] = self.ranges[0];
+        self.paint(pass, &self.near, first..open);
+        self.paint(pass, &self.open, open..middle);
         self.paint(pass, &self.far, middle..end);
     }
 }

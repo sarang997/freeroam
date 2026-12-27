@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use std::path::Path;
 
 /// Changes whenever a skin is painted differently, so that old files are not used.
-const EDITION: u32 = 0x5457_0001;
+const EDITION: u32 = 0x5457_0002;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TownPictures {

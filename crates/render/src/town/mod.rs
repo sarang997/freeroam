@@ -3,11 +3,12 @@
 //! Two rings of tiles lie around the eye. The inner one holds shells with real openings, and windows, railings and tanks
 //! as instances of one kit. The outer one holds the same buildings with painted windows. Every building gives way as a
 //! whole, pixel by pixel, so that nothing jumps. Tiles are made in the background and arrive a few at a time.
-use crate::core::{Core, Family, Instance, InstanceField, Kind, Lamps, Layer, Level, Paint, Span, View, VERTEX};
+use crate::core::{Core, Family, Instance, InstanceField, Kind, Lamp, Lamps, Layer, Level, Paint, Span, View, VERTEX};
 use crate::land::block_texture;
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
 use scenery::town::houses::{build, streets, Finish};
+use scenery::town::inns;
 use scenery::town::kit::{kit, Piece, Unit};
 use scenery::town::mesh::MeshMaker;
 use scenery::town::pictures::TownPictures;
@@ -72,6 +73,8 @@ struct Place {
 }
 
 pub struct TownLayer {
+    /// Lamps that hang outside, for whoever knows which are lit.
+    pub lamps: Vec<Lamp>,
     land: Arc<Land>,
     skins: w::BindGroup,
     tables: w::BindGroup,
@@ -106,7 +109,9 @@ fn make(land: &Land, ring: usize, key: Key) -> Made {
     homes.truncate(HOUSES);
     let mut made = Made { vertices: vec![], indices: vec![], solid: 0, houses: vec![], pieces: vec![], bounds: [DVec3::INFINITY, DVec3::NEG_INFINITY] };
     let posts = world::street_on(land, x0, z0, size, &[]).posts;
-    if homes.is_empty() && posts.is_empty() {
+    let inns: Vec<&world::Establishment> = world::establishments_of(land).iter().filter(|e| e.x >= x0 && e.x < x0 + size && e.z >= z0 && e.z < z0 + size).collect();
+    homes.truncate(HOUSES - inns.len());
+    if homes.is_empty() && posts.is_empty() && inns.is_empty() {
         return made;
     }
     let finish = if ring == 0 { Finish::Near } else { Finish::Middle };
@@ -131,8 +136,15 @@ fn make(land: &Land, ring: usize, key: Key) -> Made {
         streets::surround(&plan.surroundings(land), [x0, z0], n as u8, finish, &ground, &mut maker);
         made.houses.push([(h.x - x0) as f32, h.y as f32, (h.z - z0) as f32, (h.seed & 0xffff) as f32 / 65536.]);
     }
-    for (n, p) in posts.iter().enumerate().take(HOUSES - homes.len()) {
-        streets::pole(p, [x0, z0], (homes.len() + n) as u8, finish, &mut maker);
+    for e in inns {
+        // Their decks reach farther than the grid does.
+        let under = |x: f64, z: f64| if (x - x0 - size / 2.).abs().max((z - z0 - size / 2.).abs()) < size / 2. + MARGIN - step { ground(x, z) } else { land.height_at(x, z, &[]) };
+        inns::build(e, [x0, z0], made.houses.len() as u8, finish, &under, &mut maker, &mut pieces);
+        made.houses.push([(e.x - x0) as f32, e.y as f32, (e.z - z0) as f32, hours(e) + (e.seed & 0xff) as f32 / 256.]);
+    }
+    let before = made.houses.len();
+    for (n, p) in posts.iter().enumerate().take(HOUSES - before) {
+        streets::pole(p, [x0, z0], (before + n) as u8, finish, &mut maker);
         made.houses.push([(p.x - x0) as f32, p.y as f32, (p.z - z0) as f32, 0.5]);
     }
     let built = maker.done();
@@ -206,6 +218,7 @@ impl TownLayer {
         let units = |kind, fragment, cull| core.pipeline(&Paint { groups: &[&layout, &field.layout], buffers: &[VERTEX], fragment, cull, ..Paint::new("town kit", &shader_kit, kind) });
         let (outbox, inbox) = channel();
         Self {
+            lamps: vec![],
             shell: [shells(Kind::Opaque, Some("whole"), back), shells(Kind::Opaque, Some("mixed"), back)],
             fence: shells(Kind::Cutout, Some("fence"), back),
             shade: shells(Kind::Shadow, None, back),
@@ -333,8 +346,15 @@ impl TownLayer {
     }
 }
 
+/// Opening hours in quarters of an hour, as one number for the shader.
+fn hours(e: &world::Establishment) -> f32 {
+    let h = e.kind.habits();
+    ((h.opens * 4.).round() + (h.closes * 4.).round() * 128.) as f32
+}
+
 impl Layer for TownLayer {
-    fn prepare(&mut self, core: &Core, view: &View, _: &mut Lamps) {
+    fn prepare(&mut self, core: &Core, view: &View, lamps: &mut Lamps) {
+        self.lamps.iter().for_each(|l| lamps.push(*l));
         let mut load = 0;
         for _ in 0..ARRIVE {
             if load > LOAD {

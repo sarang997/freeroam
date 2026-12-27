@@ -18,6 +18,16 @@ struct Wall {
     @location(6) @interpolate(flat) look: vec3f,
 }
 
+/// Whether the lamps of a building are lit, from its seed: places with opening hours have them in the whole part, in
+/// quarters of an hour, and put their lamps out when they close.
+fn attended(seed: f32) -> f32 {
+    if seed < 1. { return 1.; }
+    let closes = floor(seed / 128.) * 0.25;
+    let opens = (floor(seed) % 128.) * 0.25;
+    let hour = f.more.z;
+    return select(0., 1., (hour >= opens && hour < closes) || hour + 24. < closes);
+}
+
 fn linear_of(c: vec3f) -> vec3f { return pow(c, vec3f(2.2)); }
 
 /// A room behind a window, as somebody outside sees it: a floor, walls and a lamp, without any of them being there.
@@ -100,7 +110,7 @@ fn paint_wall(v: Wall, cut: bool, whole: bool) -> vec4f {
     // Walls face away from their own windows, and roofs lie above them.
     s.homely = 0.42 * (1. - 0.7 * smoothstep(0.3, 0.8, n.y));
 
-    let evening = f.sun.w;
+    let evening = f.sun.w * attended(v.look.z);
     if glass > 0.01 {
         s.rough = mix(s.rough, 0.07, glass);
         s.normal = normalize(mix(s.normal, n + (stain - 0.5) * 0.025, glass));
@@ -122,10 +132,10 @@ fn paint_wall(v: Wall, cut: bool, whole: bool) -> vec4f {
         s.albedo = mix(s.albedo, inside * 0.10, glass * 0.6 * (1. - drawn_) * (1. - evening));
     }
     if glow == 3u {
-        s.glow += s.albedo * vec3f(1., 0.74, 0.42) * 2.1 * evening;
+        s.glow += s.albedo * vec3f(1., 0.74, 0.42) * select(2.1, 1.05, v.look.z >= 1.) * evening;
         s.open *= 0.75;
     } else if glow != 0u {
-        let lit_ = max(evening, step(1.5, f32(glow)));
+        let lit_ = max(evening, step(1.5, f32(glow)) * attended(v.look.z));
         s.glow += texel.rgb * tint * vec3f(1., 0.86, 0.62) * select(1.05, 3.2, skin == 27u) * lit_;
     }
 

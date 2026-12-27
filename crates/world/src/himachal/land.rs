@@ -94,6 +94,14 @@ impl Survey {
     pub fn place(&self, k: usize) -> Xz {
         Xz::new(self.x0 + (k % self.side) as f64 * self.step, self.z0 + (k / self.side) as f64 * self.step)
     }
+
+    /// Whether the road nearest to a sample crosses over it on a bridge. The deck carries that road, so the ground does not
+    /// show it. At the ends of a bridge the ground comes up to just under the deck, and is still road.
+    pub fn under_bridge(&self, land: &Land, k: usize) -> bool {
+        let Some(road) = usize::try_from(self.road[k]).ok().and_then(|l| land.roads.get(l)) else { return false };
+        let a = (js_round(f64::from(self.along[k]) / ROAD_STEP) as usize).min(road.count - 1);
+        road.built[a] == Built::Bridge && f64::from(self.height[k]) < road.y[a] - 0.9
+    }
 }
 
 /// A tunnel whose inside is open instead of the hill above it. Lists of them are what the original calls `OpenTunnels`.
@@ -356,6 +364,7 @@ pub struct Land {
     pub(super) sites: OnceLock<super::sites::SiteBook>,
     pub(super) signs: OnceLock<super::signs::SignStore>,
     pub(super) graph: OnceLock<super::net::RoadGraph>,
+    pub(super) establishments: OnceLock<Vec<super::establishments::Establishment>>,
 }
 
 /// `v` held between the first and last sample of a survey, as whole numbers. The range is empty when it lies outside.
@@ -386,6 +395,7 @@ impl Land {
             sites: OnceLock::new(),
             signs: OnceLock::new(),
             graph: OnceLock::new(),
+            establishments: OnceLock::new(),
         };
         land.roads = land.data.roads.iter().enumerate().map(|(number, r)| ready_road(Arc::clone(r), number, |x, z| land.smooth_at(x, z))).collect();
         land.road_index = LineIndex::new(&land.roads, 64.0);

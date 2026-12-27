@@ -45,7 +45,7 @@ impl Ear {
         let eye = fly.unwrap_or(ride);
         self.drive.others(eye, &mut self.cars);
         let begun = Instant::now();
-        let scene = Scene { drive: &self.drive, cars: &self.cars, eye, forward: turn * Vec3::Z, flying: fly.is_some(), hour: self.hour, wind: self.wind, snow: 3900., handbrake, moved: 0, dt: 1. / 60. };
+        let scene = Scene { drive: &self.drive, cars: &self.cars, eye, forward: turn * Vec3::Z, flying: fly.is_some(), hour: self.hour, wind: self.wind, snow: 3900., rain: 0., wet: 0., handbrake, happenings: &[], thunder: None, birds: None, moved: 0, dt: 1. / 60. };
         self.band.play(&scene, 0.8);
         self.asking += begun.elapsed();
         self.mix();
@@ -322,4 +322,95 @@ fn traffic_is_heard_going_past_the_roadside() {
     let peak = ear.heard.iter().fold(0f32, |m, v| m.max(v.abs()));
     println!("beside {:.3} ({}), nobody near {:.3} ({}), peak {peak:.2}, {} went past, {most} voices", mean(&near), near.len(), mean(&far), far.len(), ear.band.traffic.passes());
     assert!(ear.band.traffic.passes() > 2 && mean(&near) > mean(&far) * 1.5 && peak <= 1. && most < 70);
+}
+
+#[test]
+fn rocks_sheep_wings_rain_and_thunder_are_heard() {
+    use sim::birds::{BirdKind, Birds, Event, What};
+    use sim::{Happening, HappeningKind};
+    let (x, z) = place("Marhi");
+    let mut ear = Ear::new((x, z), 11., false);
+    ear.drive.cabin.work(crate::input::Action::Engine);
+    for _ in 0..180 {
+        ear.tick(STILL);
+    }
+    let (at, turn, _) = ear.drive.shown();
+    let eye = at + DVec3::Y * 2.;
+    let near = eye + DVec3::X * 9.;
+    // The loudest moment within a second and a half after something happened, or of the place itself.
+    let mut try_out = |happenings: &[Happening], thunder: Option<(DVec3, f32)>, birds: Option<&Birds>, rain: f32| {
+        ear.heard.clear();
+        for k in 0..90 {
+            let first = k == 0;
+            let scene = Scene { drive: &ear.drive, cars: &[], eye, forward: turn * Vec3::Z, flying: true, hour: 11., wind: 0., snow: 3900., rain, wet: rain, handbrake: true, happenings: if first { happenings } else { &[] }, thunder: thunder.filter(|_| first), birds: birds.filter(|_| first), moved: 0, dt: 1. / 60. };
+            ear.band.play(&scene, 0.8);
+            ear.mix();
+        }
+        assert!(ear.heard.iter().all(|v| v.is_finite() && v.abs() <= 1.));
+        (0..14).map(|k| ear.level(k as f32 * 0.1, k as f32 * 0.1 + 0.1)).fold(0., f32::max)
+    };
+    let quiet = (0..3).map(|_| try_out(&[], None, None, 0.)).last().unwrap();
+    let rain = (0..3).map(|_| try_out(&[], None, None, 0.8)).last().unwrap();
+    // It stops, and the place is quiet again.
+    (0..3).for_each(|_| {
+        try_out(&[], None, None, 0.);
+    });
+    let one = |kind| [Happening { kind, x: near.x, y: near.y, z: near.z, strength: 1. }];
+    for kind in [HappeningKind::Rockfall, HappeningKind::Rock, HappeningKind::Sheep, HappeningKind::Dog] {
+        let loud = try_out(&one(kind), None, None, 0.);
+        assert!(loud > quiet * 1.15, "{kind:?}: {loud} against {quiet}");
+    }
+    let mut birds = Birds::new(ear_land(), 1);
+    birds.events.push(Event { kind: BirdKind::Pigeon, at: eye + DVec3::X * 3., what: What::Wings(12) });
+    let wings = try_out(&[], None, Some(&birds), 0.);
+    let thunder = try_out(&[], Some((eye + DVec3::new(300., 400., 0.), 500.)), None, 0.);
+    println!("quiet {quiet:.4}, wings {wings:.4}, thunder {thunder:.4}, rain {rain:.4}");
+    assert!(wings > quiet * 1.1 && thunder > quiet * 1.5 && rain > quiet * 1.2);
+}
+
+fn ear_land() -> Arc<Land> {
+    Arc::new(Land::load(include_bytes!("../../../../assets/himachal.world")).unwrap())
+}
+
+#[test]
+fn a_dhaba_is_heard_from_its_tables_and_not_from_down_the_road() {
+    let land = Arc::new(Land::load(include_bytes!("../../../../assets/himachal.world")).unwrap().enliven());
+    let e = world::establishments_of(&land).iter().find(|e| e.kind == world::EstablishmentKind::Restaurant).unwrap().clone();
+    let mut ear = Ear::new((e.x, e.z), 13., false);
+    ear.drive = Drive::new(land, (e.x, e.z), 1);
+    ear.drive.cabin.work(crate::input::Action::Engine);
+    ear.drive.hour = 13.;
+    ear.drive.open_road(13.);
+    ear.drive.enliven(5, 13.);
+    // Vehicles are left out, so that only the place is heard. Seconds after the first two are counted.
+    let from = |ear: &mut Ear, u: f64, v: f64, hosts: bool| {
+        let p = e.world(u, 1.4, v);
+        let eye = DVec3::new(p.x, p.y, p.z);
+        let side = if hosts { None } else { ear.drive.wayside.take() };
+        ear.heard.clear();
+        let mut stirred = 0;
+        for _ in 0..12 * 60 {
+            if hosts {
+                ear.drive.advance(1. / 60., || (STILL, false));
+            }
+            let scene = Scene { drive: &ear.drive, cars: &[], eye, forward: Vec3::Z, flying: true, hour: 13., wind: 0., snow: 3900., rain: 0., wet: 0., handbrake: true, happenings: &[], thunder: None, birds: None, moved: 0, dt: 1. / 60. };
+            ear.band.play(&scene, 0.8);
+            if let Some(side) = &mut ear.drive.wayside {
+                stirred += side.hospitality.stirs.0.len();
+                side.hospitality.stirs.0.clear();
+            }
+            ear.mix();
+        }
+        ear.drive.wayside = side.or(ear.drive.wayside.take());
+        assert!(ear.heard.iter().all(|v| v.is_finite() && v.abs() <= 1.));
+        (ear.level(2., 12.), stirred)
+    };
+    let (without, _) = from(&mut ear, 0., 2.5, false);
+    let (table, stirred) = from(&mut ear, 0., 2.5, true);
+    ear.save("dhaba");
+    let (road, _) = from(&mut ear, 95., 6., true);
+    println!("[measured] at a table {table:.4}, the same without anybody {without:.4}, 95 m away {road:.4}, {stirred} sounds of things");
+    assert!(table > without * 1.2, "{table} against {without}");
+    assert!(table < 0.12, "a dhaba is a calm place: {table}");
+    assert!(road < table);
 }

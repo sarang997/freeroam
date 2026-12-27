@@ -1,10 +1,13 @@
-//! Switchback: a drive through Himachal. `switchback` opens the window, `switchback tour` drives by itself and measures.
+//! Switchback: a drive through Himachal. `switchback` opens the window, `switchback tour` drives by itself and measures,
+//! and `switchback film` shoots a short film.
 mod cabin;
 mod camera;
 mod choices;
 mod drive;
+mod film;
 mod fly;
 mod input;
+mod life;
 mod light;
 mod overlay;
 mod panel;
@@ -20,6 +23,8 @@ pub struct Options {
     /// Lets the test driver drive until a key is pressed.
     watch: bool,
     winter_ridge: bool,
+    /// Starts beside a dhaba instead: its number, or part of its name.
+    dhaba: Option<String>,
     /// Closes the window after so many seconds and tells how even the pictures were. 0 keeps it open.
     seconds: f32,
     /// Instead of what the player chose.
@@ -33,7 +38,7 @@ fn main() -> anyhow::Result<()> {
     let (from, to, hour) = (text("--from", "Kullu"), text("--to", "Manali"), number("--hour", "9.3")?);
     if args.first().is_some_and(|a| a == "tour") {
         let size = [number("--width", "1920")? as u32, number("--height", "1080")? as u32];
-        return tour::run(&tour::Tour { from, to, hour, seconds: number("--seconds", "40")?, every: number("--every", "0")?, size, compare: args.iter().any(|a| a == "--compare"), empty: args.iter().any(|a| a == "--empty"), air: args.iter().any(|a| a == "--air"), burst: text("--burst", ""), climb: number("--climb", "300")? as u32 });
+        return tour::run(&tour::Tour { from, to, hour, seconds: number("--seconds", "40")?, every: number("--every", "0")?, size, compare: args.iter().any(|a| a == "--compare"), empty: args.iter().any(|a| a == "--empty"), air: args.iter().any(|a| a == "--air"), burst: text("--burst", ""), climb: number("--climb", "300")? as u32, rain: number("--rain", "0")? });
     }
     if args.first().is_some_and(|a| a == "portraits") {
         return tour::portraits(&from, &to, hour);
@@ -44,6 +49,9 @@ fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|a| a == "lamps") {
         return tour::lamps(&text("--folder", "out/lamps/now"), &text("--only", ""));
     }
+    if args.first().is_some_and(|a| a == "alive") {
+        return tour::alive(&text("--folder", "out/alive/now"), &text("--only", ""));
+    }
     if args.first().is_some_and(|a| a == "looks") {
         return tour::looks(&text("--folder", "out/looks/now"), &text("--only", ""));
     }
@@ -53,5 +61,25 @@ fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|a| a == "nights") {
         return tour::nights(&text("--folder", "out/nights/now"), &text("--only", ""), args.iter().any(|a| a == "--time"));
     }
-    window::run(Options { from, to, hour, watch: args.iter().any(|a| a == "--watch"), winter_ridge: args.iter().any(|a| a == "--winter-ridge"), seconds: number("--seconds", "0")?, volume: number("--volume", "-1").ok().filter(|v| *v >= 0.) })
+    if args.first().is_some_and(|a| a == "tunnels") {
+        if args.iter().any(|a| a == "--drive") {
+            return tour::through(&text("--folder", ""), &text("--only", ""), hour);
+        }
+        return tour::tunnels(&text("--folder", "out/tunnels/now"), &text("--only", ""), hour, args.iter().any(|a| a == "--time"));
+    }
+    if args.first().is_some_and(|a| a == "visit") {
+        return tour::visit(&text("--folder", "out/dhabas/visit"), &text("--dhaba", "restaurant"), hour);
+    }
+    if args.first().is_some_and(|a| a == "dhabas") && args.iter().any(|a| a == "--time") {
+        return tour::dhaba_times(&text("--only", ""), args.iter().any(|a| a == "--yard"));
+    }
+    if args.first().is_some_and(|a| a == "dhabas") {
+        let hours: Vec<f32> = text("--hours", "13,20.5").split(',').filter_map(|h| h.parse().ok()).collect();
+        return tour::dhabas(&text("--folder", "out/dhabas/now"), &text("--only", ""), &hours, number("--minutes", "0")?);
+    }
+    if args.first().is_some_and(|a| a == "film") {
+        let size = [number("--width", "2560")? as u32, number("--height", "1440")? as u32];
+        return film::shoot(&text("--folder", "out/film"), &text("--only", ""), size, args.iter().any(|a| a == "--stills"));
+    }
+    window::run(Options { from, to, hour, watch: args.iter().any(|a| a == "--watch"), dhaba: Some(text("--dhaba", "")).filter(|d| !d.is_empty()), winter_ridge: args.iter().any(|a| a == "--winter-ridge"), seconds: number("--seconds", "0")?, volume: number("--volume", "-1").ok().filter(|v| *v >= 0.) })
 }

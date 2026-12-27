@@ -401,13 +401,13 @@ pub fn prayer_flags(rate: f64) -> Vec<f32> {
 // --- People ---
 
 /// The mouth at a, o, e, i and u.
-const VOWELS: [[Formant; 3]; 5] = [
+pub(super) const VOWELS: [[Formant; 3]; 5] = [
     [(720.0, 7.0, 1.0), (1180.0, 8.0, 0.75), (2550.0, 9.0, 0.35)], [(510.0, 7.0, 1.0), (880.0, 8.0, 0.7), (2450.0, 9.0, 0.22)], [(480.0, 7.0, 1.0), (1850.0, 9.0, 0.5), (2600.0, 9.0, 0.35)],
     [(310.0, 6.0, 1.0), (2250.0, 10.0, 0.32), (3000.0, 10.0, 0.25)], [(330.0, 6.0, 1.0), (800.0, 8.0, 0.4), (2300.0, 9.0, 0.12)],
 ];
 
 /// One person talking: syllables that run together, then a pause for breath. It goes round the end of the loop.
-fn chatter(out: &mut [f32], rate: f64, r: &Random, pitch: f64, gain: f64) {
+pub(super) fn chatter(out: &mut [f32], rate: f64, r: &Random, pitch: f64, gain: f64) {
     let seconds = out.len() as f64 / rate;
     let mut at = r.next() * 1.5;
     let mut left = 4;

@@ -7,6 +7,7 @@ use super::land::{with_pieces, Cover, Land};
 use super::pack::{Built, RoadKind};
 use super::roads::{line_of, sample_of};
 use super::pack::ROAD_STEP;
+use super::establishments::establishment_at;
 use super::sites::{beside_road, sites_of, Site, SiteKind};
 use super::things::in_the_way;
 use crate::noise::hash2;
@@ -212,7 +213,10 @@ pub fn street_on(land: &Land, x0: f64, z0: f64, side: f64, homes: &[Home]) -> St
 
     // What stands at the stopping places. Models may lie outside the square that their site is in.
     for site in book.within(x0 - reach, z0 - reach, x0 + side + reach, z0 + side + reach) {
-        Furnisher { land, site, shelf: &mut shelf }.furnish();
+        // Where people really come and go, nothing is a mere model.
+        if establishment_at(land, site).is_none() {
+            Furnisher { land, site, shelf: &mut shelf }.furnish();
+        }
     }
     Street { posts, models: shelf.models, sites: book.within(x0, z0, x0 + side, z0 + side).copied().collect() }
 }

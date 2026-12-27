@@ -3,6 +3,7 @@
 //! [`SimWorld`] owns a map, the physics and everything that moves in them. The four wheels of a [`Truck`], its engine and
 //! its winch are worked out here. Rapier only finds and resolves collisions.
 
+pub mod birds;
 pub mod clock;
 pub mod controls;
 pub mod drives;

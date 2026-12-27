@@ -74,6 +74,28 @@ pub struct Headlamps {
     pub high: f32,
 }
 
+/// The nearest mouths of tunnels, as the shaders take them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bores {
+    /// Place in the world and half the width of the opening, which is 0 where there is none.
+    pub at: [(DVec3, f32); 4],
+    /// The way out along X and Z, metres of ground to cut away behind the portal, and how the tunnel bends.
+    pub way: [Vec4; 4],
+    /// How steeply the road rises on its way out.
+    pub climb: Vec4,
+    /// Metres from each to the other end of its tunnel.
+    pub long: Vec4,
+    /// Metres from the eye to the nearer end of the tunnel that it is in. Then the ends of that tunnel come first.
+    pub inside: Option<f32>,
+}
+
+impl Bores {
+    /// Whether the open is so far away that the sun need not throw shadows.
+    fn deep(&self) -> bool {
+        self.inside.is_some_and(|d| d > 260.)
+    }
+}
+
 /// Everything about the world that the core needs to know. Layers are told the rest by the game.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameState {
@@ -85,8 +107,8 @@ pub struct FrameState {
     pub air: Air,
     /// How brightly lightning shows at this moment.
     pub flash: f32,
-    /// 1 deep inside a tunnel.
-    pub dark: f32,
+    /// The tunnel mouths around, and whether the eye is inside one.
+    pub bores: Bores,
     /// How far the eye has got used to the light, times the exposure of the hour. 1 is neutral, 0 counts as 1.
     pub exposure: f32,
     /// Multiplies light that does not come straight from the sun. 0 counts as 1.
@@ -140,9 +162,13 @@ struct Frame {
     grid: Vec4,
     size: Vec4,
     around: Vec4,
+    bore_at: [Vec4; 4],
+    bore_way: [Vec4; 4],
+    bore_climb: Vec4,
+    bore_long: Vec4,
 }
 /// Room for one copy of the frame. Copies are chosen by offset, which has to be a multiple of 256.
-const STRIDE: u64 = 768;
+const STRIDE: u64 = 1024;
 const _: () = assert!(std::mem::size_of::<Frame>() as u64 <= STRIDE);
 
 /// What layers share: the card, the layouts of group 0, and ways to make things.
@@ -562,7 +588,7 @@ impl Renderer {
         let light = Daylight::at(state.hour, &state.air, state.flash, &state.night);
         let camera = state.camera;
         let matrix = camera.matrix(aspect);
-        let lit = light.sun_strength > 0.02 && state.dark < 0.98;
+        let lit = light.sun_strength > 0.02 && !state.bores.deep();
         let placed = self
             .shadows
             .place(&camera, aspect, light.caster, self.number, lit);
@@ -801,7 +827,7 @@ impl Renderer {
             gaze: view.camera.forward.normalize().extend(view.pixel),
             caster: light
                 .caster
-                .extend(if light.sun_strength > 0.02 && state.dark < 0.98 {
+                .extend(if light.sun_strength > 0.02 && !state.bores.deep() {
                     1.
                 } else {
                     0.
@@ -809,7 +835,7 @@ impl Renderer {
             sun: light.sun.extend(light.night),
             sunlight: (light.sun_colour * strong).extend(exposure),
             above: (light.shade * shade).extend(state.flash),
-            below: (light.bounce * shade).extend(state.dark),
+            below: (light.bounce * shade).extend(f32::from(state.bores.inside.is_some())),
             top: light.top.extend(air.cloud),
             edge: light.edge.extend(bow),
             glow: light.glow.extend(air.wind),
@@ -822,7 +848,7 @@ impl Renderer {
             deck: Vec4::new(air.deck, 54., air.veil * 0.006, air.rain),
             drift: Vec4::new(self.drift.x, self.drift.y, air.snow, air.dust),
             ground: Vec4::new(air.wet, air.fresh, air.freeze, air.melt),
-            more: Vec4::new(air.ice, 0.000155 * air.haze, 0., 0.),
+            more: Vec4::new(air.ice, 0.000155 * air.haze, state.hour, 0.),
             shade_at: Vec4::new(
                 maps[0].x as f32,
                 maps[0].y as f32,
@@ -841,6 +867,10 @@ impl Renderer {
             grid: Vec4::new(corner[0], corner[1], CELL, GRID as f32),
             size: Vec4::new(width, height, 1. / width, 1. / height),
             around: around.extend(((0.02 - light.sun.y) / 0.12).clamp(0., 1.) * 0.15),
+            bore_at: state.bores.at.map(|(at, half)| view.rel(at).extend(half)),
+            bore_way: state.bores.way,
+            bore_climb: state.bores.climb,
+            bore_long: state.bores.long,
         };
         let mut bytes = [0u8; STRIDE as usize * (1 + CASCADES)];
         for copy in 0..=CASCADES {

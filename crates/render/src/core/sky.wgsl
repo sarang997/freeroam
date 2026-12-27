@@ -74,5 +74,5 @@ fn paint(in: Corner) -> @location(0) vec4f {
     let clear = clearness(ray * 24000.);
     let thick = saturate1((f.air.y - 0.00005) * 900. + f.deck.z * 20.);
     c = mix(c, mix(air_colour(ray), c, clear), thick);
-    return vec4f(exposed(c * (1. - f.below.w * 0.95)), 1.);
+    return vec4f(exposed(c), 1.);
 }

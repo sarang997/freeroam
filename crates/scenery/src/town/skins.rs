@@ -61,16 +61,18 @@ pub mod Skin {
     pub const SIGNS_SIX: u32 = 38;
     /// Prayer flags, one of the five colours after another.
     pub const FLAGS: u32 = 39;
+    /// The boards of dhabas on the open road.
+    pub const SIGNS_SEVEN: u32 = 40;
 }
-pub const SKINS: usize = 40;
+pub const SKINS: usize = 41;
 /// Skins whose fourth channel cuts holes. In the others it tells painted wall (255), fittings (128) and glass (0) apart.
 pub const CUT_FROM: u32 = Skin::RAIL_IRON;
 pub const CUT_TO: u32 = Skin::BRUSH;
 
 /// The skin and the row of a numbered board.
 pub fn board_at(n: usize) -> (u32, f64) {
-    const LAYERS: [u32; 6] = [Skin::SIGNS, Skin::SIGNS_TWO, Skin::SIGNS_THREE, Skin::SIGNS_FOUR, Skin::SIGNS_FIVE, Skin::SIGNS_SIX];
-    (LAYERS[n / 4 % 6], (n % 4) as f64 * 0.25)
+    const LAYERS: [u32; 7] = [Skin::SIGNS, Skin::SIGNS_TWO, Skin::SIGNS_THREE, Skin::SIGNS_FOUR, Skin::SIGNS_FIVE, Skin::SIGNS_SIX, Skin::SIGNS_SEVEN];
+    (LAYERS[n / 4 % 7], (n % 4) as f64 * 0.25)
 }
 
 /// Where the opening of a window or door lies in its bay and storey, as shares of them: left, right, and from its lower
@@ -1012,7 +1014,7 @@ fn flags(seed: u32) -> Sheet {
 }
 
 /// What the boards over the shops say in Hindi and English, and their colours: ground, words and lines. The names are made up.
-pub const BOARDS: [(&str, &str, u32, u32, u32); 24] = [
+pub const BOARDS: [(&str, &str, u32, u32, u32); 28] = [
     ("किराना स्टोर", "GENERAL STORE", 0xb3241c, 0xfff3c4, 0xffd23c), ("चाय • समोसा", "TEA & SNACKS", 0x1d6b3a, 0xffffff, 0xffe14a),
     ("दवाई की दुकान", "MEDICAL STORE", 0xffffff, 0x1a7f3c, 0xc3271d), ("शुद्ध शाकाहारी", "PURE VEG FOOD", 0xf0a51c, 0x7d1410, 0xffffff),
     ("मोबाइल रिपेयर", "MOBILE REPAIR", 0x153f8f, 0xffffff, 0xffd23c), ("फल एवं सब्ज़ी", "FRUIT & VEG", 0xe8e2cf, 0x1d6b3a, 0xb3241c),
@@ -1025,6 +1027,8 @@ pub const BOARDS: [(&str, &str, u32, u32, u32); 24] = [
     ("नाई की दुकान", "HAIR SALOON", 0x3a3f8a, 0xffffff, 0xff9a8a), ("दर्ज़ी मास्टर", "TAILORS & DRAPERS", 0x5b3a21, 0xffe2a8, 0xffffff),
     ("सूखे मेवे", "DRY FRUITS", 0x7a4a12, 0xfff0c8, 0xffcf4a), ("पहाड़ी ढाबा", "PAHARI DHABA", 0xffcf2e, 0xa81d16, 0x1d6b3a),
     ("ट्रेकिंग का सामान", "TREK & CAMP GEAR", 0x18453b, 0xffffff, 0xff9a3c), ("ब्यास कैफ़े", "BEAS CAFE", 0x2a211c, 0xf4e6cf, 0xe0813a),
+    ("नेगी टी स्टॉल", "NEGI TEA STALL", 0x9fc9d6, 0x8c1f1a, 0x17346b), ("हिमालयन भोजनालय", "HIMALAYAN HIGHWAY RESTAURANT", 0xb3241c, 0xffe14a, 0xffffff),
+    ("राजमा चावल • सिड्डू", "RAJMA RICE • SIDDU • THALI", 0xf3e9c8, 0x8c1f1a, 0x1d6b3a), ("चाय • मैगी • परांठा", "CHAI • MAGGI • PARATHA", 0xffcf2e, 0x17346b, 0xa81d16),
 ];
 
 /// Four boards, each as wide as the sheet.
@@ -1106,6 +1110,7 @@ fn paint_one(skin: u32) -> Sheet {
         Skin::SIGNS_THREE => signs(seed, 8),
         Skin::SIGNS_FOUR => signs(seed, 12),
         Skin::SIGNS_FIVE => signs(seed, 16),
+        Skin::SIGNS_SEVEN => signs(seed, 24),
         _ => signs(seed, 20),
     }
 }

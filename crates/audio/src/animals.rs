@@ -1,6 +1,6 @@
 //! The animals of the road to Himachal: flocks, herds, dogs, monkeys, and the birds that the valley does not have.
 
-use super::dsp::{finish, ring, round, silence, Random, Ring, RING, TAU};
+use super::dsp::{finish, Filter, FilterKind, ring, round, silence, Random, Ring, RING, TAU};
 use super::voices::{speak, Formant, Say, Throat};
 use super::wildlife::{sing, Voice};
 
@@ -298,4 +298,34 @@ fn even(mut out: Vec<f32>) -> Vec<f32> {
         *v = (f64::from(*v) * k) as f32;
     }
     out
+}
+
+/// A flock takes off: many small wings that clap and whirr, close together at first and then fewer.
+pub fn wings(rate: f64, take: u64) -> Vec<f32> {
+    let r = &Random::new(760 + take);
+    let mut out = silence(1.5, rate);
+    let mut soft = Filter::new(FilterKind::Band, 900.0, 0.6, rate);
+    let mut air = Filter::new(FilterKind::Band, 2700.0, 0.7, rate);
+    let mut swish = vec![0.0f64; out.len()];
+    for _ in 0..9 {
+        // Each one beats at its own pace, and is gone within a second.
+        let (mut at, pace, g) = (r.between(0.0, 0.32), r.between(0.075, 0.11), r.between(0.4, 1.0));
+        let end = at + r.between(0.5, 1.0);
+        let begun = at;
+        while at < end {
+            let fade = 1.0 - (at - begun) / (end - begun);
+            let first = (at * rate) as usize;
+            let long = (0.034 * rate) as usize;
+            for (i, v) in swish.iter_mut().skip(first).take(long).enumerate() {
+                let t = i as f64 / long as f64;
+                *v += g * fade * (t * std::f64::consts::PI).sin().powi(2) * (1.0 - 0.5 * t);
+            }
+            at += pace * r.between(0.93, 1.07);
+        }
+    }
+    for (v, s) in out.iter_mut().zip(swish) {
+        let n = r.next() * 2.0 - 1.0;
+        *v = ((soft.run(n) * 1.3 + air.run(n) * 0.6) * s) as f32;
+    }
+    finish(out, 0.5, rate, 0.05)
 }

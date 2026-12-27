@@ -2,11 +2,12 @@
 //! needs from it in world coordinates.
 use crate::cabin::Cabin;
 use crate::camera::Surroundings;
+use crate::life::Wayside;
 use glam::{DVec3, Quat, Vec3};
 use render::traffic::{Car, WHEELS};
-use sim::{ControlInput, FixedClock, Gaze, Mode, RoadRobot, RoadTraffic, Roaming, SimWorld, Supply, Truck, TruckPose, STATIC_LENGTH, WHEEL_POSITIONS};
+use sim::{leads_into, ControlInput, FixedClock, Gaze, JourneyWeather, Mode, RoadRobot, RoadTraffic, Roaming, SimWorld, Supply, Truck, TruckPose, STATIC_LENGTH, WHEEL_POSITIONS};
 use std::sync::Arc;
-use world::{smoothstep, Land, RoadNet, SpawnPad, REAL_HEIGHT, ROAD_STEP};
+use world::{smoothstep, tunnels_of, Land, OpenTunnel, RoadNet, SpawnPad, REAL_HEIGHT, ROAD_STEP};
 
 const TRUCK: &str = "0";
 
@@ -30,6 +31,12 @@ pub struct Drive {
     pub sim: SimWorld,
     /// Everyone else on the road, once it has been opened to them.
     pub flow: Option<RoadTraffic>,
+    /// Those on foot and the hills above the road, once somebody has let them in.
+    pub wayside: Option<Wayside>,
+    /// Hour of the day, for those who keep to it.
+    pub hour: f32,
+    /// What the sky does to the roads here.
+    pub weather: JourneyWeather,
     /// Whether the player sounds the horn.
     pub horn: bool,
     /// The key, the lamps and the indicators.
@@ -42,6 +49,9 @@ pub struct Drive {
     spots: [Vec<Spot>; 2],
     pub land: Arc<Land>,
     roaming: Roaming,
+    tunnels: Vec<OpenTunnel>,
+    /// Those that are open, as a list that is used over and over.
+    near: Vec<OpenTunnel>,
     clock: FixedClock,
     before: Moment,
     now: Moment,
@@ -67,7 +77,7 @@ impl Drive {
         let (roaming, mut sim) = Roaming::new(land.clone(), start, Supply::Background);
         sim.add_truck(TRUCK, None);
         let now = moment(&sim);
-        Self { sim, flow: None, horn: false, cabin: Cabin::default(), parked: false, cuts: 0, gathered: (0., 0.), spots: Default::default(), land, roaming, clock: FixedClock::new(sim::MAX_CATCH_UP_STEPS), before: now, now }
+        Self { sim, flow: None, wayside: None, weather: JourneyWeather::new(100, 12.), hour: 12., horn: false, cabin: Cabin::default(), parked: false, cuts: 0, gathered: (0., 0.), spots: Default::default(), tunnels: tunnels_of(&land.roads), near: vec![], land, roaming, clock: FixedClock::new(sim::MAX_CATCH_UP_STEPS), before: now, now }
     }
 
     /// Lets other vehicles onto the roads.
@@ -80,11 +90,30 @@ impl Drive {
         self.gather();
     }
 
+    /// Lets animals and people onto the roads that have been opened, and rocks come down on them. The same seed meets the
+    /// same ones.
+    pub fn enliven(&mut self, seed: i32, hour: f32) {
+        let Some(flow) = &mut self.flow else { return };
+        self.hour = hour;
+        self.wayside = Some(Wayside::new(self.land.clone(), flow, &mut self.sim, seed, hour.into(), self.now.at, &self.weather));
+    }
+
+    /// Has rocks come down ahead of the truck. False if no hill there is steep enough.
+    pub fn slide(&mut self) -> bool {
+        match (&mut self.wayside, &mut self.flow) {
+            (Some(side), Some(flow)) => side.slide(&mut self.sim, flow),
+            _ => false,
+        }
+    }
+
     /// Fills the roads around the place that is looked at.
     fn gather(&mut self) {
         let Some(flow) = &mut self.flow else { return };
         let (x, z) = flow.focus.unwrap_or((self.now.at.x, self.now.at.z));
         flow.settle(&mut self.sim, x, z);
+        if let Some(side) = &mut self.wayside {
+            side.hospitality.settle(&mut self.sim, flow, self.hour.into(), self.weather.now.rain, self.weather.now.snow);
+        }
         self.gathered = (x, z);
         self.cuts += 1;
         self.note_spots();
@@ -95,6 +124,7 @@ impl Drive {
     /// camera is. `slippery` runs from 0 to 1.
     pub fn attend(&mut self, hour: f32, slippery: f32, focus: Option<(f64, f64)>, gaze: Gaze) {
         let altitude = self.land.height_at(gaze.eye.x, gaze.eye.z, &[]);
+        self.hour = hour;
         let Some(flow) = &mut self.flow else { return };
         flow.bustle = bustle(hour.into(), altitude);
         flow.grip = 1. - 0.45 * f64::from(slippery);
@@ -127,14 +157,15 @@ impl Drive {
             let mut car = Car {
                 here: v.here,
                 name: v.name as usize,
-                boarding: v.halt.filter(|h| h.arrived && v.name as usize == 0 && !loose)
+                boarding: v.halt.filter(|h| h.arrived && h.visit.is_none() && v.name as usize == 0 && !loose)
                     .map(|h| (v.road, (h.s / world::ROAD_STEP).round() as usize, v.dir)),
                 at,
                 turn,
-                speed: v.speed() as f32,
+                speed: if v.shunt == 0. { v.speed() } else { v.shunt } as f32,
                 acceleration: v.acceleration as f32,
                 jumps: v.jumps,
                 struck: loose,
+                silent: v.silent(),
                 flash: v.flash as f32,
                 signal: v.signal(),
                 size: [v.kind.width, v.kind.height, v.kind.length].map(|v| v as f32),
@@ -172,6 +203,13 @@ impl Drive {
             }
             flow.drive(&mut self.sim);
         }
+        if self.sim.tick % 12 == 0 {
+            // The hill over a tunnel is solid ground, unless the truck is on the road that runs through it.
+            let at = self.now.at;
+            self.near.clear();
+            self.near.extend(self.tunnels.iter().filter(|t| leads_into(&self.land, t, at.x, at.y, at.z)));
+            self.roaming.set_open(&mut self.sim, &self.near, false);
+        }
         let p = self.truck().position(&self.sim.physics);
         if let Some((dx, dz)) = self.roaming.follow(&mut self.sim, p.x, p.z) {
             let SimWorld { trucks, physics, .. } = &mut self.sim;
@@ -179,10 +217,19 @@ impl Drive {
             if let Some(flow) = &mut self.flow {
                 flow.rebase(&mut self.sim, dx, dz);
             }
+            if let Some(side) = &mut self.wayside {
+                side.rebase(&mut self.sim, dx, dz);
+            }
+        }
+        if let (Some(side), Some(flow)) = (&mut self.wayside, &mut self.flow) {
+            side.step(&mut self.sim, flow, &self.weather, self.hour.into(), self.horn);
         }
         self.sim.finish_step();
         if let Some(flow) = &mut self.flow {
             flow.after_step(&mut self.sim);
+            if let Some(side) = &mut self.wayside {
+                side.after_step(&mut self.sim);
+            }
         }
         self.note_spots();
         self.before = self.now;
@@ -230,6 +277,11 @@ impl Drive {
             [(STATIC_LENGTH as f32) - mix(a.suspension_length, b.suspension_length), mix(a.steer, b.steer), mix(a.spin, b.spin)]
         });
         (a.at.lerp(b.at, t), a.turn.slerp(b.turn, t as f32), wheels)
+    }
+
+    /// How far the picture is between the last two ticks, 0 to 1.
+    pub fn between(&self) -> f64 {
+        self.clock.alpha()
     }
 
     pub fn at(&self) -> DVec3 {
@@ -434,6 +486,45 @@ mod tests {
             }
         }
         panic!("{:.0} of {whole:.0} m are left, stuck {stuck}, at {}", pilot.left(), d.at());
+    }
+
+    #[test]
+    fn walkers_and_fallen_rocks_do_not_close_the_road() {
+        let land = land();
+        let mut pilot = Pilot::new(&land, KULLU, MANALI, 9.).expect("a route");
+        let (hx, hz) = pilot.heading();
+        let mut d = Drive::new(land.clone(), KULLU, 1);
+        if d.turn().mul_vec3(Vec3::Z).dot(Vec3::new(hx as f32, 0., hz as f32)) < 0. {
+            d = Drive::new(land.clone(), KULLU, -1);
+        }
+        d.open_road(10.);
+        d.enliven(100, 10.);
+        let on = RoadNet::new(&land).nearest(d.at().x, d.at().z, 14., None).unwrap();
+        let line = &land.roads[on.road];
+        let i = (on.s / ROAD_STEP) as usize;
+        let way = if f64::from(line.hx[i]) * hx + f64::from(line.hz[i]) * hz < 0. { -1 } else { 1 };
+        let flock = d.wayside.as_mut().unwrap().wayfarers.place(&d.sim, sim::GroupName::Flock, on.road, on.s + f64::from(way) * 60., way, None);
+        assert!(flock.is_some());
+        let whole = pilot.left();
+        let (mut heard, mut slides, mut longest, mut still) = ([0; 15], 0, 0, 0);
+        for tick in 0..60 * 200 {
+            let c = pilot.steer(&d);
+            // Whoever is held up sounds the horn.
+            d.horn = still > 60 && still % 90 < 30;
+            if tick % 1800 == 1200 {
+                slides += i32::from(d.slide());
+            }
+            d.step(c);
+            still = if d.speed().abs() < 0.6 { still + 1 } else { 0 };
+            longest = longest.max(still);
+            for h in d.wayside.as_mut().unwrap().heard.drain(..) {
+                heard[h.kind as usize] += 1;
+            }
+            assert!(d.at().is_finite());
+        }
+        println!("{:.0} m driven, {slides} rockfalls, longest halt {:.1} s, heard {heard:?}", whole - pilot.left(), longest as f32 / 60.);
+        assert!(heard[sim::HappeningKind::Sheep as usize] + heard[sim::HappeningKind::Goat as usize] > 0, "a flock is not silent");
+        assert!(whole - pilot.left() > 700. && longest < 60 * 40);
     }
 
     fn towards(at: DVec3, forward: Vec3) -> Gaze {

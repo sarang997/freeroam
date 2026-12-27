@@ -1,6 +1,8 @@
 //! Everything that can be heard. It only listens: nothing in the simulation depends on it. All the work that takes time
 //! happens on the audio thread, and a picture costs only a handful of wishes.
 mod country;
+mod dhabas;
+mod happen;
 mod traffic;
 mod truck;
 
@@ -9,7 +11,11 @@ use audio::mixer::Desk;
 use audio::output::Output;
 use country::Country;
 use glam::{DVec3, Vec3};
+use dhabas::Dhabas;
+use happen::Happen;
 use render::traffic::Car;
+use sim::birds::Birds;
+use sim::Happening;
 use traffic::Traffic;
 use truck::TruckVoice;
 use world::{Built, Land, RoadNet, ROAD_STEP};
@@ -26,7 +32,14 @@ pub struct Scene<'a> {
     /// 0 to 1, and the real metres above which snow lies.
     pub wind: f32,
     pub snow: f32,
+    /// How hard it rains, 0 to 1, and how much water lies on the road.
+    pub rain: f32,
+    pub wet: f32,
     pub handbrake: bool,
+    /// What happened since the last picture, thunder that arrives now and how far it came, and the birds around.
+    pub happenings: &'a [Happening],
+    pub thunder: Option<(DVec3, f32)>,
+    pub birds: Option<&'a Birds>,
     /// Goes up whenever the truck has been put somewhere.
     pub moved: u32,
     pub dt: f32,
@@ -56,6 +69,8 @@ struct Band {
     truck: Option<TruckVoice>,
     traffic: Traffic,
     country: Country,
+    happen: Happen,
+    dhabas: Dhabas,
     inside: f32,
     looked: f32,
     tunnel: bool,
@@ -63,7 +78,7 @@ struct Band {
 
 impl Band {
     fn new(desk: Desk) -> Self {
-        Self { desk, truck: None, traffic: Traffic::default(), country: Country::default(), inside: 0., looked: 0., tunnel: false }
+        Self { desk, truck: None, traffic: Traffic::default(), country: Country::default(), happen: Happen::default(), dhabas: Dhabas::default(), inside: 0., looked: 0., tunnel: false }
     }
 
     fn play(&mut self, scene: &Scene, volume: f32) {
@@ -93,6 +108,8 @@ impl Band {
         }
         self.traffic.update(desk, scene);
         self.country.update(desk, scene, self.inside);
+        self.happen.update(desk, scene);
+        self.dhabas.update(desk, scene);
         desk.publish();
     }
 }
@@ -121,6 +138,27 @@ impl Sound {
         if let Some(band) = &mut self.band {
             band.play(scene, volume);
         }
+    }
+}
+
+/// Listens without a loudspeaker, one picture after another, for films.
+pub struct Recorder {
+    band: Band,
+    mixer: audio::mixer::Mixer,
+}
+
+impl Recorder {
+    pub const RATE: usize = 48_000;
+
+    pub fn new(library: std::sync::Arc<audio::library::Library>) -> Self {
+        let (desk, mixer) = audio::mixer::desk(library, Self::RATE as u32);
+        Self { band: Band::new(desk), mixer }
+    }
+
+    /// What is heard during one picture of sixty in a second, left and right by turns.
+    pub fn hear(&mut self, scene: &Scene, out: &mut [f32]) {
+        self.band.play(scene, 0.85);
+        self.mixer.render(out, 2);
     }
 }
 

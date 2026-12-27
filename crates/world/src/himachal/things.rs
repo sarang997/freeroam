@@ -1,5 +1,6 @@
 //! Whatever stands on a tile of the world.
 use super::building::Building;
+use super::establishments::establishments_of;
 use super::homes::{homes_on, plot_at, row_home, Home, STOREY};
 use super::land::{with_pieces, Land, OpenTunnel, Survey};
 use super::pack::{Built, RoadKind, ROAD_STEP};
@@ -196,6 +197,9 @@ fn work_on(land: &Land, l: usize, i: usize, out: &mut Vec<Item>) {
         if f64::from(fall) < 2.6 || f64::from(r.drift[i]) > 0.6 || (lay > 0.0 && fall < 4.0) {
             continue;
         }
+        if establishments_of(land).iter().any(|e| e.opens_onto(l, i, side)) {
+            continue;
+        }
         let hill = kind == RoadKind::Hill;
         let aside = way * (paved + lay + if hill { 1.15 } else { 0.95 });
         // Nothing may stand across the mouth of another road.
@@ -283,6 +287,9 @@ pub fn things_on(land: &Land, tx: i32, tz: i32, ground: &Survey, open: &[OpenTun
     // Customers may stand across the edge from their shop.
     let street = street_on(land, x0, z0, TILE, &around);
     street_solids(&street, &name, &mut boxes);
+    for e in establishments_of(land).iter().filter(|e| e.x >= x0 && e.x < x0 + TILE && e.z >= z0 && e.z < z0 + TILE) {
+        e.solids(&name, &mut boxes);
+    }
     sign_solids(&sign_book(land).within(x0, z0, x0 + TILE, z0 + TILE), &name, &mut boxes);
     TileThings { plants, homes, items, street, boxes }
 }

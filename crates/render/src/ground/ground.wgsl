@@ -76,6 +76,23 @@ fn scan(p: vec2f, layer: i32) -> vec4f { return textureSample(scans, smooth_repe
 
 struct Ground { albedo: vec3f, bump: vec2f, hollow: f32, rough: f32 }
 
+// Vary the existing vegetation pigment, leaving bare ground, orchards in
+// snow, and the dry side of the pass to their own materials.
+fn meadow(tint: vec3f, broad: vec2f, fine: vec2f, n: vec3f) -> vec3f {
+    let alive = smoothstep(0.012, 0.064, tint.g - tint.b) * smoothstep(-0.04, 0.03, tint.g - tint.r);
+    let damp = smoothstep(0.31, 0.70, broad.y * 0.46 + fine.x * 0.54 + n.z * 0.12);
+    let drying = smoothstep(0.46, 0.69, fine.y * 0.66 + broad.x * 0.34);
+    let leaf = mix(vec3f(0.58, 0.74, 0.53), vec3f(1.20, 1.05, 0.72), drying);
+    let grass = mix(leaf, vec3f(0.23, 0.41, 0.39), damp);
+    return tint * mix(vec3f(1.), grass, alive);
+}
+
+// The same lithology on both sides of the transition to the hillside shader.
+fn slate(broad: f32, grain: f32) -> vec3f {
+    return mix(vec3f(0.058, 0.071, 0.086), vec3f(0.28, 0.231, 0.175),
+               smoothstep(0.20, 0.78, broad * 0.66 + grain * 0.34));
+}
+
 /// Atlas's material: scans in several sizes and projections over the painted colour of the land, with strata on steep faces.
 fn clad(look: Look, w: vec3f, far: f32) -> Ground {
     let a = w.xz / 4096.;
@@ -105,11 +122,9 @@ fn clad(look: Look, w: vec3f, far: f32) -> Ground {
     out.bump = (body.rg - 0.5) * (0.7 + rock * 1.7) + (chips.rg - 0.5) * (0.25 + 0.6 * rock);
     out.hollow = mix(1., body.a, 0.6 + 0.3 * rock);
     out.rough = 0.92;
-    let stone = mix(vec3f(0.2, 0.185, 0.17), vec3f(0.36, 0.33, 0.29), saturate1(broad.x * 0.7 + strata.b * 0.45));
-    var colour = mix(look.colour, stone, rock * 0.55);
-    // Patches of dry and of lush growth keep meadows from looking like felt.
-    let green = saturate1(1. - rock - loose - look.share.z);
-    colour *= mix(vec3f(1.), mix(vec3f(1.10, 1.02, 0.88), vec3f(0.84, 0.95, 0.86), smoothstep(0.3, 0.7, grit.y * 0.6 + broad.y * 0.4)), green * 0.7);
+    let cliff = max(rock, smoothstep(0.45, 0.73, tilt));
+    var colour = meadow(look.colour, broad.xy, grit.xy, n);
+    colour = mix(colour, slate(broad.x, grit.y), cliff * 0.71);
 
     // Close by, single stones, tufts and cracks.
     let close = 1. - smoothstep(70., 240., far);
@@ -149,14 +164,22 @@ fn hillside(look: Look, w: vec3f, far: f32) -> Ground {
     let tilt = length(look.normal.xz);
     let rock = smoothstep(0.32, 0.68, look.share.x + (crag.b - 0.5) * 0.5
         + (broad.x - 0.5) * 0.22 + smoothstep(0.35, 0.8, tilt) * 0.35);
-    let stone = mix(vec3f(0.2, 0.185, 0.17), vec3f(0.36, 0.33, 0.29), broad.x);
-    var colour = mix(look.colour, stone, rock * 0.55);
-    colour *= 1. + (broad.x - 0.5) * 0.23 + (crag.b - 0.5) * (0.3 + rock);
-    let relief = (crag.rg - 0.5) * (0.26 + rock * 1.05);
-    return Ground(mix(vec3f(luminance(colour)), colour, 0.84), relief, mix(1., crag.a, 0.52), 0.92);
+    // A second projection follows the vertical face. Integer horizontal
+    // repeats keep the mineral seams fixed when the camera origin wraps.
+    let grain = noise_at(a * 21. + vec2f(w.y, w.y) / 640., max(0., lod - 1.)).xy;
+    let wall_uv = vec2f(a.x * 19. + a.y * 26. + w.y / 270.,
+                         -w.y / 91. + a.x * 14. - a.y * 17.) + (broad.yx - 0.5) * 0.35 + (grain - 0.5) * 0.09;
+    let seam = textureSampleLevel(scans, smooth_repeat, wall_uv, CLIFF, lod + 0.4);
+    let cliff = max(rock, smoothstep(0.45, 0.73, tilt));
+    let face = mix(crag, seam, cliff * 0.46);
+    var colour = mix(meadow(look.colour, broad, grain, look.normal), slate(broad.x, grain.y), cliff * 0.71);
+    let fracture = (face.b - 0.5) * (0.70 + cliff * 2.15) + (grain.x - 0.5) * 0.55;
+    colour *= max(0.23, 0.92 + (broad.x - 0.5) * 0.46 + fracture);
+    let relief = (face.rg - 0.5) * (0.37 + cliff * 2.25);
+    return Ground(mix(vec3f(luminance(colour)), colour, 0.87), relief, mix(1., face.a, 0.80), 0.92);
 }
 fn material(look: Look, w: vec3f, far: f32) -> Ground {
-    let blend = smoothstep(145., 235., far / f.air.w);
+    let blend = smoothstep(130., 275., far / f.air.w);
     if blend >= 1. { return hillside(look, w, far); }
     let a = clad(look, w, far);
     if blend <= 0. { return a; }
@@ -168,15 +191,22 @@ fn material(look: Look, w: vec3f, far: f32) -> Ground {
 /// Snow lies above its line, first on level ground and in hollows.
 fn whitened(o: Ground, look: Look, w: vec3f) -> Ground {
     let ragged = noise(w.xz / 512.).x + noise(w.xz / 64.).y * 0.35 - 0.65;
-    let cover = smoothstep(-90., 260., look.snowy - g.size.z + ragged * 620. - (1. - look.normal.y) * 1500.);
+    // The survey already accounts for aspect, desert climate and slope.
+    // Restore wind-packed snow on high crests where the valley is dry.
+    // world::REAL_HEIGHT converts map elevations to survey metres.
+    let crest = w.y * 5. - max(4670., g.size.z + 790.);
+    let height = max(look.snowy - g.size.z, crest * 0.78);
+    let ledge = look.normal.y + (o.hollow - 0.87) * 0.42 + o.bump.y * 0.18;
+    let cover = smoothstep(-100., 185., height + ragged * 800. - (1. - ledge) * 950.);
     var out = o;
     // Broken snow catches on ledges but leaves exposed bands of rock.
-    let drift = smoothstep(0.38, 0.79, look.normal.y + ragged * 0.33);
-    let snow = vec3f(0.76, 0.83, 0.91) * (0.83 + 0.17 * o.hollow + 0.14 * ragged);
-    out.albedo = mix(o.albedo, snow, cover * drift);
-    out.bump *= 1. - cover * 0.75;
-    out.hollow = mix(o.hollow, 1., cover * 0.8);
-    out.rough = mix(o.rough, 0.7, cover);
+    let drift = smoothstep(0.42, 0.87, ledge + ragged * 0.58);
+    let snowpack = cover * drift;
+    let snow = vec3f(0.79, 0.865, 0.98) * (0.83 + 0.17 * o.hollow + 0.14 * ragged);
+    out.albedo = mix(o.albedo, snow, snowpack);
+    out.bump *= 1. - snowpack * 0.75;
+    out.hollow = mix(o.hollow, 1., snowpack * 0.8);
+    out.rough = mix(o.rough, 0.7, snowpack);
     return out;
 }
 
@@ -190,19 +220,27 @@ fn river(s: Surface, w: vec3f, depth: f32, far: f32, current: vec2f, pixel: f32)
     o.normal = o.face;
     o.open = 1.;
     o.rough = 0.29;
-    let pool = vec3f(0.037, 0.103, 0.111);
-    o.albedo = mix(vec3f(0.079, 0.156, 0.145), pool, deep);
+    let pool = vec3f(0.012, 0.050, 0.069);
+    o.albedo = mix(vec3f(0.060, 0.137, 0.134), pool, deep);
+    // Broad gravel bars and broken water remain legible from a bridge
+    // after the animated ripples have faded. Sample in world space.
+    let bar = noise_at(w.xz / 64., log2(max(1., far * f.gaze.w * 8.)));
+    let shallows = smoothstep(0.58, 0.78, bar.x + 0.28 * (bar.y - 0.5));
+    let lip = 1. - smoothstep(0.12, 0.95, depth);
+    let froth = smoothstep(0.46, 0.78, bar.z + bar.y * 0.19) * (lip * 0.18 + shallows * 0.055);
+    o.albedo = mix(o.albedo * (0.58 + bar.x * 0.8) + vec3f(0.011, 0.039, 0.036) * shallows,
+                   vec3f(0.49, 0.63, 0.62), froth);
     if near <= 0. { return o; }
 
     let t = f.eye.w;
     let p = w.xz;
-    let bar = noise(p / 64.);
+
     let flow = current / max(1., length(current));
     let rush = smoothstep(0.04, 0.88, length(flow));
     let speed = flow * (1.1 + bar.x * 1.45);
     let phase = fract(t * 0.25 + bar.x * 0.32);
     let offset = fract(phase + 0.5);
-    let q = p + bar.yz * 0.68;
+    let q = p + bar.yz * 0.38;
     let lod = max(0., log2(max(1., pixel * 32.)));
     let a = noise_at((q - speed * ((phase - 0.5) * 4.)) / 16., lod);
     let b = noise_at((q - speed * ((offset - 0.5) * 4.)) / 16., lod);
@@ -210,15 +248,18 @@ fn river(s: Surface, w: vec3f, depth: f32, far: f32, current: vec2f, pixel: f32)
     // Small wind ripples persist on lakes and flat reaches.
     let grain = noise_at(p / 4. + vec2f(0.0625, -0.03125) * t + swell.xy * 0.08, lod + 2.);
     let shoal = (1. - smoothstep(0.15, 1.15, depth)) * (0.15 + bar.y);
-    let broken = smoothstep(0.51, 0.72, bar.x * 0.42 + bar.y * 0.58);
+    let broken = smoothstep(0.54, 0.74, bar.x * 0.62 + bar.y * 0.38);
     let riffle = rush * saturate1(shoal + broken);
     let crest = swell.y * 0.55 + swell.x * 0.28 + grain.y * 0.17;
-    let foam = smoothstep(0.59, 0.76, crest + riffle * 0.10) * riffle;
+    // Keep individual white caps in the faster runs. Smooth away the
+    // smallest ones at grazing angles before they turn into bright specks.
+    let foam = smoothstep(0.58, 0.745, crest + riffle * 0.086) * riffle
+        * (1. - 0.66 * smoothstep(0.2, 1.4, pixel));
     let lean = (swell.xy - 0.5) * (0.12 + 0.28 * rush + riffle * 0.32) + (grain.xy - 0.5) * 0.16;
     o.normal = normalize(vec3f(lean.x * near, 1., lean.y * near));
     o.rough = mix(o.rough, 0.17 + 0.08 * riffle + 0.32 * foam, near);
     let bed = mix(s.albedo * vec3f(0.46, 0.75, 0.68), o.albedo, smoothstep(0., 0.7, depth));
-    let body = bed * (0.68 + 0.5 * bar.x + 0.25 * swell.x) + vec3f(0.024, 0.042, 0.039) * riffle;
+    let body = bed * (0.62 + 0.5 * bar.x + 0.25 * swell.x) + vec3f(0.012, 0.026, 0.024) * riffle;
     o.albedo = mix(o.albedo, mix(body, vec3f(0.65, 0.77, 0.75), foam), near);
     return o;
 }
@@ -242,8 +283,8 @@ fn weathered(s: Surface) -> Surface {
 fn sunlight_on_land(s: Surface, far: f32) -> vec3f {
     if s.rough < 0.6 || far < 250. { return lit(s); }
     let hill = hills(s.rel);
-    let direct = max(dot(s.normal, f.caster.xyz), 0.) * hill.x * (1. - f.below.w);
-    let sky = (skylight(s.normal.y, hill.y) + homelight(hill.z)) * s.open * mix(1., 0.13, f.below.w);
+    let direct = max(dot(s.normal, f.caster.xyz), 0.) * hill.x;
+    let sky = (skylight(s.normal.y, hill.y) + homelight(hill.z)) * s.open;
     let diffuse = s.albedo * (sky + f.sunlight.rgb * direct) + sky * 0.024;
     if far > 345. { return diffuse; }
     return mix(lit(s), diffuse, smoothstep(250., 345., far));
@@ -272,6 +313,7 @@ fn study(v: Out, n: vec3f, albedo: vec3f) -> vec4f {
 }
 
 @fragment fn far_fragment(v: Out) -> @location(0) vec4f {
+    outdoors = true;
     let at = ((v.rel.xz - g.far.xy) * g.far.z + 0.5) / g.size.xy;
     let half_ = vec2f(textureDimensions(far_colour));
     let on = ((v.rel.xz - g.far.xy) * g.far.z * 0.5 + 0.5) / half_;
@@ -283,12 +325,18 @@ fn study(v: Out, n: vec3f, albedo: vec3f) -> vec4f {
     var s = weathered(painted(whitened(hillside(look, w, far), look, w), look, v.rel));
     // The last survey runs on to the horizon, which only looks like land from low down.
     if f.eye.y > 6000. && any(abs(at - 0.5) > vec2f(0.5)) { discard; }
-    let wet = smoothstep(0.45, 0.75, shape.w);
-    if wet > 0. {
-        let r = river(s, w, 1.5, far, vec2f(0.), 1.);
-        s.albedo = mix(s.albedo, r.albedo, wet);
-        s.normal = normalize(mix(s.normal, r.normal, wet));
-        s.rough = mix(s.rough, r.rough, wet);
+    if shape.w > 0.001 {
+        let shore = noise_at(w.xz / 128., log2(max(1., far * f.gaze.w * 4.)));
+        let water = shape.w + (shore.x - 0.5) * 0.13 * smoothstep(0., 0.3, shape.w);
+        let wet = smoothstep(0.28, 0.67, water);
+        let stones = smoothstep(0.04, 0.31, water);
+        s.albedo = mix(s.albedo, vec3f(0.27, 0.258, 0.23) * (0.4 + 1.2 * shore.y), stones);
+        if wet > 0. {
+            let r = river(s, w, 0.38 + 1.5 * smoothstep(0.41, 0.75, water), far, vec2f(0.), 1.);
+            s.albedo = mix(s.albedo, r.albedo, wet);
+            s.normal = normalize(mix(s.normal, r.normal, wet));
+            s.rough = mix(s.rough, r.rough, wet);
+        }
     }
     if g.size.w > 0.5 { return study(v, look.normal, s.albedo); }
     return finish(sunlight_on_land(s, far), v.rel);
@@ -312,7 +360,27 @@ fn road_at(on: vec2f, slot: i32) -> vec4f {
     if any(abs(vec3f(b.y, c.y, d.y) - a.y) > vec3f(8.)) { out.y = nearest.y; }
     return out;
 }
-@fragment fn near_fragment(v: Out) -> @location(0) vec4f {
+/// Ground that would fill the mouth of a tunnel.
+fn in_the_way(rel: vec3f) -> bool {
+    for (var k = 0; k < 4; k++) {
+        let half_ = f.bore_at[k].w;
+        if half_ <= 0. { break; }
+        let p = from_mouth(rel, k);
+        // Behind the portal the road has a surface of its own. In front of it the road may climb.
+        let floor_ = select(0.3 + 0.08 * p.x, -1.5, p.x < -0.15);
+        if p.x < 7. && p.x > -f.bore_way[k].z && in_the_arch(p, half_) && p.z > floor_ { return true; }
+    }
+    return false;
+}
+@fragment fn near_fragment(v: Out) -> @location(0) vec4f { return close_by(v); }
+/// The same ground where a tunnel is cut into it. Only patches around a mouth pay for that.
+@fragment fn open_fragment(v: Out) -> @location(0) vec4f {
+    let colour = close_by(v);
+    if in_the_way(v.rel) { discard; }
+    return colour;
+}
+fn close_by(v: Out) -> vec4f {
+    outdoors = true;
     // First and last texels lie exactly on the edges.
     let fine = (v.on * 256. + 0.5) / 257.;
     let coarse = (v.on * 128. + 0.5) / 129.;
@@ -334,11 +402,24 @@ fn road_at(on: vec2f, slot: i32) -> vec4f {
     s.open = look.open;
     if !sealed || road.z > -0.54 - max(pixel, 0.02) {
         s = painted(whitened(material(look, w, far), look, w), look, v.rel);
+        if look.kind.y > 0.15 && depth < 0.4 && road.z > 0. {
+            let shingle = textureSampleLevel(scans, smooth_repeat, w.xz / 8., PEBBLES,
+                clamp(log2(max(1., pixel * 128.)), 0., 9.));
+            let amount = smoothstep(0.15, 0.91, look.kind.y) * smoothstep(0., 2., road.z)
+                * (1. - smoothstep(0.05, 0.4, depth));
+            let grit = noise_at(w.xz / 64., log2(max(1., pixel * 8.)));
+            let stones = mix(vec3f(0.082, 0.086, 0.089), vec3f(0.39, 0.35, 0.28),
+                smoothstep(0.21, 0.75, grit.y * 0.6 + grit.z * 0.4 + (shingle.b - 0.5) * 1.3));
+            s.albedo = mix(s.albedo, stones * shingle.a, amount * 0.74);
+            s.normal = normalize(s.normal + vec3f(shingle.r - 0.5, 0., shingle.g - 0.5) * amount * 1.7);
+        }
         // A broken line of wet shingle follows the shoreline.
         if depth > -1.2 && depth < 0.95 {
-            let bank = noise(w.xz / 8.);
+            let shingle = noise_at(w.xz / 32., log2(max(1., pixel * 16.)));
+            let bank = noise_at(w.xz / 8., log2(max(1., pixel * 64.)));
             let edge = 1. - smoothstep(0.1, 0.95, abs(depth));
-            depth += (bank.x - 0.5) * 0.39 * edge;
+            let irregular = (bank.x - 0.5) * 0.42 + (shingle.x - 0.5) * 1.04;
+            depth += irregular * edge * smoothstep(0., 1., road.z);
             s.albedo *= 1. + edge * ((bank.z - 0.5) * 0.68 - 0.16);
         }
         s.albedo *= 1. - 0.48 * smoothstep(-0.38, 0., depth);
@@ -356,7 +437,7 @@ fn road_at(on: vec2f, slot: i32) -> vec4f {
     }
     if depth > 0. {
         let r = river(s, w, depth, far, look.normal.xz * 4., pixel);
-        let k = smoothstep(0., 0.12, depth);
+        let k = smoothstep(0., clamp(pixel * 0.16, 0.12, 0.56), depth);
         s.albedo = mix(s.albedo, r.albedo, k);
         s.normal = normalize(mix(s.normal, r.normal, k));
         s.face = r.face;

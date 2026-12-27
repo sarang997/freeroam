@@ -30,7 +30,8 @@ fn density(p: vec3f, fine: bool) -> f32 {
     var d = saturate1((shape * profile - (1. - cover)) / max(cover, 0.05));
     if d <= 0. || !fine { return d; }
     let curl = textureSampleLevel(billows, smooth_repeat, at / 1500., 0.).y;
-    d = saturate1((d - curl * 0.34 * (1. - d)) / (1. - curl * 0.34));
+    let edge = mix(0.34, 0.66, mountain_day());
+    d = saturate1((d - curl * edge * (1. - d)) / (1. - curl * edge));
     return d;
 }
 /// Ice clouds nine kilometres up: thin threads that the wind has drawn out, in patches that leave most of the sky free.
@@ -91,7 +92,10 @@ fn march(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
             let powder = 1. - exp(-d * 5.) * 0.55;
             let height = saturate1((p.y - LOW) / (HIGH - LOW));
             let around = mix(f.edge.rgb * 0.55 + f.below.rgb * 0.25, f.top.rgb * 0.7 + f.edge.rgb * 0.62, height);
-            let here = f.sunlight.rgb * PI * 0.62 * phase * beam * powder + around * (0.5 + 0.5 * exp(-d * 1.5));
+            let sunlit = mountain_day();
+            let directed = f.sunlight.rgb * PI * (0.62 + 0.26 * sunlit) * phase * beam * powder;
+            let ambient = around * (0.5 + 0.5 * exp(-d * 1.5));
+            let here = directed + ambient * mix(vec3f(1.), vec3f(0.59, 0.69, 0.94), sunlit);
             let pass_ = exp(-thick * stride);
             light += here * (1. - pass_) * clear;
             where_ += t * (1. - pass_) * clear;

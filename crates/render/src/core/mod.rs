@@ -24,7 +24,7 @@ pub use night::{Moon, Night};
 pub use lights::{Lamp, Lamps};
 pub use pipeline::{Kind, Paint};
 pub use post::Look;
-pub use renderer::{Core, SHADE_SIDE, FrameState, Headlamps, Layer, Renderer, Settings, Shade};
+pub use renderer::{Bores, Core, SHADE_SIDE, FrameState, Headlamps, Layer, Renderer, Settings, Shade};
 pub use shadows::CASCADES;
 use texture::data_picture;
 pub use texture::{array_texture, data_texture, mip_chain, Mips};

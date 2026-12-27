@@ -58,12 +58,18 @@ fn tiles_equal_the_original() {
         let narrow = |v: &Value| groups::<4>(v)[0].map(|v| v as f32);
         assert_eq!((t.low, t.high), (narrow(&g["low"]), narrow(&g["high"])), "{name}");
         assert_eq!(i64::from(sum(t.heights.iter().flatten().map(|h| h.to_bits()))), whole(&g["heights"]), "heights of {name}");
+        // The original also paints the road on the ground below a bridge.
+        let land = &maker().land;
+        let step = size_of(level + 1) / GRID as f64 / 2.0;
+        let s = land.survey(whole(&g["tx"]) as f64 * size_of(level + 1), whole(&g["tz"]) as f64 * size_of(level + 1), step, TEXELS, step, &[]);
+        let below = |k: usize| level < ROAD_LEVELS && s.under_bridge(land, k);
+        let bridged = (0..TEXELS * TEXELS).any(below);
         // Level 3 has its roads drawn in detail now, which changes the colour below them.
         if level != 3 {
-            for (k, c) in groups(&g["someColour"]).into_iter().enumerate() {
+            for (k, c) in groups(&g["someColour"]).into_iter().enumerate().filter(|(k, _)| !below(k * 331)) {
                 assert_eq!(t.colour[k * 331].map(f64::from), c, "colour of {name} at {k}");
             }
-            assert_eq!(i64::from(sum(bytes(&t.colour[..TEXELS * TEXELS]))), whole(&g["colour"]), "colour of {name}");
+            assert!(bridged || i64::from(sum(bytes(&t.colour[..TEXELS * TEXELS]))) == whole(&g["colour"]), "colour of {name}");
         }
         for (k, s) in groups::<4>(&g["shape"]).into_iter().enumerate() {
             let k = k * 331;
@@ -79,13 +85,13 @@ fn tiles_equal_the_original() {
             // The original averages what lies at an edge without its neighbours.
             // It has no soft hollows where springs wet a track either.
             let sprung = t.kinds[k][3] > 0;
-            if i > 0 && j > 0 && i < GRID && j < GRID && level != 3 && !sprung {
+            if i > 0 && j > 0 && i < GRID && j < GRID && level != 3 && !sprung && !bridged {
                 assert_eq!(t.ground[k].map(f64::from), c, "ground of {name} at {k}");
             }
         }
         assert!(level >= 3 || t.road.is_some() == g["road"].is_array(), "roads of {name}");
         if let (Some(ours), Value::Array(_)) = (&t.road, &g["road"]) {
-            for (k, c) in groups::<4>(&g["road"]).into_iter().enumerate() {
+            for (k, c) in groups::<4>(&g["road"]).into_iter().enumerate().filter(|(k, _)| !below(k * 331)) {
                 let [aside, along, gap, code] = ours[k * 331].map(|v| v.to_f64());
                 let [a, b, c, d] = c.map(|v| half::f16::from_bits(v as u16).to_f64());
                 assert_eq!((aside, gap), (a, c), "road of {name} at {k}");
@@ -187,4 +193,34 @@ fn every_kind_of_place_gives_sound_numbers() {
     });
     // Beyond the edge of the world too.
     sound(&maker.make(7, 40, -90));
+}
+
+/// The deck of a bridge carries the road, so the ground below must not show it a second time.
+#[test]
+fn no_road_is_painted_under_a_bridge() {
+    let land = &maker().land;
+    let (mut high, mut ends) = (0, 0);
+    for r in &land.roads {
+        for i in (1..r.count - 1).filter(|&i| r.built[i] == world::Built::Bridge) {
+            let (level, size) = (0, size_of(1));
+            let s = land.survey(r.x[i], r.z[i], 1.0, 1, 1.0, &[]);
+            let drop = r.y[i] - f64::from(s.height[0]);
+            assert_eq!(s.under_bridge(land, 0), drop > 0.9 && s.gap[0] < world::FAR as f32, "{i}");
+            // A few of them as whole tiles.
+            if drop > 15.0 && i % 7 == 0 {
+                let (tx, tz) = ((r.x[i] / size).floor(), (r.z[i] / size).floor());
+                let road = maker().make(level, tx as i32, tz as i32).road;
+                let at = |v: f64, t: f64| (((v / size - t) * TEXELS as f64) as usize).min(TEXELS - 1);
+                let gap = road.map_or(NOWHERE, |road| road[at(r.z[i], tz) * TEXELS + at(r.x[i], tx)][2].to_f32());
+                assert_eq!(gap, NOWHERE, "{i}");
+                high += 1;
+            }
+        }
+        // Where the road reaches a bridge it is painted right up to it.
+        for i in (1..r.count).filter(|&i| r.built[i] == world::Built::Bridge && r.built[i - 1] == world::Built::Open) {
+            let s = land.survey(r.x[i - 1], r.z[i - 1], 1.0, 1, 1.0, &[]);
+            ends += usize::from(!s.under_bridge(land, 0) && s.gap[0] < 0.0);
+        }
+    }
+    assert!(high > 10 && ends > 90, "{high} {ends}");
 }

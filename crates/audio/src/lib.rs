@@ -15,6 +15,7 @@ pub mod output;
 mod param;
 mod rooms;
 pub mod strikes;
+pub mod tea;
 pub mod textures;
 pub mod voices;
 pub mod wildlife;

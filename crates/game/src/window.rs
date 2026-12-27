@@ -74,7 +74,13 @@ impl Shown {
         let sound = Sound::open();
         let mut stage = Stage::new(gpu, config.format, Settings::default(), &options.from, &options.to, options.hour)?;
         if options.winter_ridge { stage.winter_ridge(); }
+        if let Some(which) = &options.dhaba {
+            anyhow::ensure!(stage.dhaba(which), "there is no dhaba called {which}");
+        }
         let pilot = if options.watch { pilot(&stage, &options.to, 14.) } else { None };
+        stage.showers.pass = true;
+        // Other weather each time.
+        stage.drive.weather.hours += std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |t| (t.as_secs() % 2400) as f64 * 0.1);
         window.set_title("Switchback");
         let mut overlay = Overlay::new(&handle, config.format, &stage);
         let mut kept = Choices::load(Path::new(FILE));

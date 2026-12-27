@@ -1,11 +1,11 @@
 //! A stop is part of the map. Only the passengers have changing state.
 //! The simulation owns each bus, the side of the road and its dwell time.
-use super::{Car, Part, View, Watch, SHAPES};
+use super::{Car, Part, View, Watch, LOADS};
 use glam::{DVec3, Mat4, Quat, Vec3};
 use scenery::{models::Props, Mesh};
 use world::{sites_of, Land, SiteKind};
 
-const FIRST: usize = SHAPES + 3;
+const FIRST: usize = LOADS + 3;
 const MODELS: [&str; 4] = ["shelter", "person_sit", "person_a", "person_b"];
 const COATS: [[f32; 3]; 6] = [
     [0.83, 0.37, 0.29],

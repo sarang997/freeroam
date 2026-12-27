@@ -206,7 +206,7 @@ impl TileMaker {
         let mut out = Vec::with_capacity(TEXELS * TEXELS);
         for k in rows().flat_map(|at| at..at + TEXELS) {
             let gap = s.gap[k];
-            if f64::from(gap) >= FAR {
+            if f64::from(gap) >= FAR || s.under_bridge(&self.land, k) {
                 out.push([f16::ZERO, f16::ZERO, f16::from_f32(NOWHERE), f16::ZERO]);
                 continue;
             }

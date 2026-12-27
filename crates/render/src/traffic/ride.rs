@@ -72,6 +72,8 @@ pub struct Car {
     pub jumps: u32,
     /// Thrown about by a collision.
     pub struck: bool,
+    /// Its engine is off and nobody sits in it.
+    pub silent: bool,
     /// Seconds for which it still flashes its headlamps.
     pub flash: f32,
     /// Indicators, left and right.
@@ -89,7 +91,7 @@ fn damp(rate: f32, dt: f32) -> f32 {
 fn wrap(a: f32) -> f32 {
     a.sin().atan2(a.cos())
 }
-fn linear(c: u32) -> Vec3 {
+pub(super) fn linear(c: u32) -> Vec3 {
     let v = |k: u32| ((c >> k & 255) as f32 / 255.).powf(2.2);
     Vec3::new(v(16), v(8), v(0))
 }
@@ -112,6 +114,8 @@ impl Sprung {
 pub struct Ride {
     pub car: Car,
     pub paint: Vec3,
+    pub(super) variant: Option<super::fleet::Body>,
+    pub(super) plate: u32,
     identity: u32,
     pub trim: u32,
     pub dirt: f32,
@@ -145,6 +149,8 @@ impl Ride {
             car: Car::default(),
             paint: linear(paints[nth % paints.len()]),
             identity: i as u32,
+            variant: None,
+            plate: 0,
             trim: 0,
             dirt: 0.35 + (i as f32 * 0.37).fract() * 0.65,
             phase: i as f32 * 2.4,
@@ -185,6 +191,10 @@ impl Ride {
             self.paint = linear(colours[key as usize % colours.len()]);
             self.trim = (key >> 12) % 8;
             self.dirt = 0.12 + 0.68 * (key >> 24) as f32 / 255.;
+            self.variant = super::fleet::Body::choose(car.name, car.at.y, key);
+            let local = car.at.y * world::REAL_HEIGHT > 900. && (key >> 20) % 4 != 0;
+            self.plate = ((key >> 16) & 7) + if local { 0 } else { 8 };
+            if let Some(body) = self.variant { body.finish(self, key); }
             (self.yaw, self.yaw_rate, self.steer) = (yaw, 0., 0.);
             (self.pace, self.velocity) = (car.speed, forward * car.speed);
             (self.roll, self.pitch, self.heave) = Default::default();
@@ -205,17 +215,27 @@ impl Ride {
         }
         // A little slack between on and off stops the brake lights from flickering.
         let slack = if self.braking { -0.25 } else { -0.7 };
-        self.braking = !car.struck && (car.acceleration < slack || self.pace.abs() < 0.35);
+        // In reverse it slows down by speeding up forwards.
+        let push = if self.reversing() { -car.acceleration } else { car.acceleration };
+        self.braking = !car.struck && !car.silent && (push < slack || self.pace.abs() < if self.reversing() { 0.12 } else { 0.35 });
         self.sway(now, dt);
         jumped
+    }
+
+    /// Whether it rolls backwards with the engine in reverse, which its white lamps show.
+    pub fn reversing(&self) -> bool {
+        !self.car.struck && !self.car.silent && self.pace < -0.05
     }
 
     fn sway(&mut self, now: f64, dt: f32) {
         let car = &self.car;
         let spring = &SPRINGS[car.name];
         let bike = car.name == BIKE;
-        let curve = if self.pace.abs() > 0.8 { self.yaw_rate / self.pace } else { 0. };
-        self.steer += ((curve * car.wheelbase).atan().clamp(-0.6, 0.6) - self.steer) * damp(5., dt);
+        // Wheels stay as they are while it stands.
+        if self.pace.abs() > 0.25 {
+            let curve = self.yaw_rate / self.pace;
+            self.steer += ((curve * car.wheelbase).atan().clamp(-0.6, 0.6) - self.steer) * damp(5., dt);
+        }
         let cornering = (self.pace * self.yaw_rate).clamp(-5., 5.);
         let settle = if car.struck { 0. } else { 1. };
         // Bikes lean into a bend, and everybody else out of it.
@@ -236,7 +256,7 @@ impl Ride {
             left -= h;
         }
         // An engine that shakes at rest.
-        let idle = if car.struck { 0. } else { (1. - rough) * (now * 61. % std::f64::consts::TAU).sin() as f32 * 0.0009 };
+        let idle = if car.struck || car.silent { 0. } else { (1. - rough) * (now * 61. % std::f64::consts::TAU).sin() as f32 * 0.0009 };
         self.heave.at = self.heave.at.clamp(-TRAVEL, TRAVEL) + idle;
     }
 
@@ -265,6 +285,7 @@ impl Ride {
     /// Headlamps, stop lamps, and the indicators on the left and right. `dim` is 1 at night.
     pub fn lamps(&mut self, now: f64, dim: f32) -> [f32; 4] {
         let car = &self.car;
+        let dim = if car.silent { 0. } else { dim };
         // Drivers flash their headlamps when they sound the horn.
         let flash = f32::from(car.flash > 0. && (car.flash * 5.).fract() < 0.5);
         self.lit = dim.max(flash * 0.7);
@@ -359,6 +380,14 @@ mod tests {
         let bike = driven(BIKE, 10., 0.03, 0., 4.);
         assert!(car.roll.at > 0.02 && car.steer > 0.05, "{} {}", car.roll.at, car.steer);
         assert!(bike.roll.at < -0.2, "{}", bike.roll.at);
+    }
+
+    #[test]
+    fn reversing_turns_the_wheels_back_and_lights_white_lamps() {
+        let ride = driven(3, -1.4, 0.1, -0.5, 3.);
+        assert!(ride.reversing() && ride.rolled < -3.5 && !ride.braking, "{}", ride.rolled);
+        assert!(ride.steer > 0.1, "{}", ride.steer);
+        assert!(driven(3, -1.4, 0., 1.2, 1.).braking);
     }
 
     #[test]

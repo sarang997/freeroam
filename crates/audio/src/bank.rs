@@ -1,7 +1,7 @@
 //! Every sound in the game, and how to make it. Nothing is loaded: the player's own machine works them out at the start.
 
 use super::engines::{bake_engine, EngineSpec, BIKE_ENGINE, CAR_ENGINE, JEEP_ENGINE, LORRY_ENGINE, TRUCK_ENGINE};
-use super::{animals, cabin, journey_sounds as journey, strikes, textures, wildlife};
+use super::{animals, cabin, journey_sounds as journey, strikes, tea, textures, wildlife};
 
 const FULL: u32 = 44100;
 const MOST: u32 = 32000;
@@ -139,6 +139,14 @@ bank! {
     Relay "relay" 2 once MOST cabin::relay;
     Switch "switch" 1 once MOST |rate, _| cabin::switch(rate);
     PassBy "passBy" 2 once HALF cabin::pass_by;
+    Wings "wings" 3 once HALF animals::wings;
+    Murmur "murmur" 1 round DULL |rate, _| tea::murmur(rate);
+    Stove "stove" 1 round DULL |rate, _| tea::stove(rate);
+    Crockery "crockery" 3 once HALF tea::crockery;
+    TeaGlass "teaGlass" 2 once HALF tea::glass;
+    ChairLegs "chairLegs" 2 once DULL tea::chair;
+    CarDoor "carDoor" 2 once DULL tea::car_door;
+    Laugh "laugh" 2 once HALF tea::laugh;
 }
 const SPEECH: u32 = 16000;
 

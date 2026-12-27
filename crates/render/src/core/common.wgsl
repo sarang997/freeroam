@@ -10,7 +10,7 @@ struct Frame {
     sun: vec4f,          // toward the sun, night
     sunlight: vec4f,     // on a white surface that faces it, exposure
     above: vec4f,        // sky light on a white surface that faces up, lightning
-    below: vec4f,        // light from the ground, dark (1 inside a tunnel)
+    below: vec4f,        // light from the ground, above a half while the eye is inside a tunnel
     top: vec4f,          // zenith, cloud cover
     edge: vec4f,         // horizon, rainbow
     glow: vec4f,         // light around the sun, wind
@@ -18,7 +18,7 @@ struct Frame {
     deck: vec4f,         // middle and half thickness of hillside cloud, its density, falling rain
     drift: vec4f,        // how far clouds have moved, falling snow, -
     ground: vec4f,       // wet, fresh snow, height above which snow lies, meltwater
-    more: vec4f,         // ice, background scattering, -, -
+    more: vec4f,         // ice, background scattering, hour, -
     shade_at: vec4f,     // middle of the near and the far shade map
     shade_of: vec4f,     // metres across each, phase between now and later, -
     focus: vec4f,        // the player, number of lamps
@@ -27,6 +27,11 @@ struct Frame {
     grid: vec4f,         // corner of the lamp grid, metres per square, squares a side
     size: vec4f,         // picture, and one over it
     around: vec4f,       // light from the hills where they hide the sky, light from windows
+    // The nearest mouths of tunnels. While the eye is inside one, its two ends come first.
+    bore_at: array<vec4f, 4>,   // from the eye, half the width of the opening or 0
+    bore_way: array<vec4f, 4>,  // the way out along x and z, metres of ground to cut away behind it, how it bends
+    bore_climb: vec4f,          // how steeply the road rises on its way out of each
+    bore_long: vec4f,           // metres from each of them to the other end of its tunnel
 }
 struct Lamp { at: vec3f, reach: f32, colour: vec3f, edge: f32, toward: vec3f, beam: f32 }
 
@@ -111,6 +116,12 @@ fn sun_near(rel: vec3f, normal: vec3f) -> f32 {
     }
     return 1.;
 }
+// Keep the low sun, fog and night palettes independent of clear mountain daylight.
+fn mountain_day() -> f32 {
+    return smoothstep(0.13, 0.51, f.sun.y) * (1. - smoothstep(0.44, 0.83, f.top.w))
+        * (1. - smoothstep(0.000045, 0.00032, f.air.y));
+}
+
 /// Shares of sunlight and of open sky that the mountains leave.
 fn hills(rel: vec3f) -> vec3f {
     let near = (rel.xz - f.shade_at.xy) / f.shade_of.x;
@@ -118,7 +129,18 @@ fn hills(rel: vec3f) -> vec3f {
     let a = textureSampleLevel(shade_map, smooth_clamp, near + 0.5, 0, 0.);
     let b = textureSampleLevel(shade_map, smooth_clamp, far + 0.5, 1, 0.);
     let s = mix(b, a, smoothstep(0.49, 0.44, max(abs(near.x), abs(near.y))));
-    return vec3f(mix(s.x, s.y, f.shade_of.z), s.z, s.w);
+    // Broad patches of shade across the valley. Project along the sun so
+    // trees, roads, cliffs and houses receive the same moving light.
+    let daylight = mountain_day() * smoothstep(0.07, 0.41, f.top.w);
+    var sun = mix(s.x, s.y, f.shade_of.z);
+    if daylight > 0. {
+        let w = wrapped(rel);
+        let over = w.xz + (1500. - w.y) * f.sun.xz / max(f.sun.y, 0.25);
+        let vapour = noise_at(over / 2048. + f.drift.xy * 0.57, 1.);
+        let shade = smoothstep(0.45, 0.67, vapour.x * 0.79 + vapour.y * 0.21);
+        sun *= mix(1., 1.08 - shade * 0.54, daylight);
+    }
+    return vec3f(sun, s.z, s.w);
 }
 
 // ---- sky and air ----
@@ -135,7 +157,9 @@ fn gradient(ray: vec3f) -> vec3f {
     let toward = max(dot(ray, f.sun.xyz), 0.);
     let base = mix(f.edge.rgb, f.top.rgb, smoothstep(0., 0.5, pow(height, 0.72)));
     let low = smoothstep(0.75, 0., height) * 0.8 + 0.2;
-    return base + afterglow(ray) + f.glow.rgb * (pow(toward, 5.) * 0.36 + toward * toward * 0.1) * low;
+    let horizon = vec3f(1.27, 1.42, 1.56);
+    let blue = mix(horizon, vec3f(0.87, 1.06, 1.10), smoothstep(0., 0.29, height));
+    return base * mix(vec3f(1.), blue, mountain_day()) + afterglow(ray) + f.glow.rgb * (pow(toward, 5.) * 0.36 + toward * toward * 0.1) * low;
 }
 /// Colour of the air itself, seen level.
 fn air_colour(ray: vec3f) -> vec3f {
@@ -186,7 +210,11 @@ fn clearness(rel: vec3f) -> f32 {
     // Keep a blue veil between ridges even where valley fog has thinned.
     // Fade it out gradually for the survey camera high above the map.
     let survey = 1. - smoothstep(2000., 15000., f.eye.y);
-    let dry = (thick * f.air.x + f.more.y) * survey;
+    // Molecular scattering remains above the valley haze. Attenuate the
+    // additional daylight term near the observer and in aerial map views.
+    let high_air = mountain_day() * smoothstep(420., 3400., far) * 0.000127;
+    let thin = smoothstep(630., 1030., low);
+    let dry = (thick * f.air.x + f.more.y + high_air * (1. - thin * 0.48)) * survey;
     let depth = far * (dry * mix(0.5, 1., smoothstep(120., 1950., far)) + hazy * f.air.y);
     if f.deck.z <= 0. { return exp(-depth); }
     // Cloud lies in a ragged layer along the hillsides.
@@ -200,17 +228,59 @@ fn clearness(rel: vec3f) -> f32 {
     let inside = smoothstep(0., 34., max(within, f.deck.y - abs(f.eye.y - f.deck.x)));
     return exp(-depth - far * share * inside * f.deck.z);
 }
+/// Where a place is as seen from a mouth: metres out of it, to the left, and above its road.
+fn from_mouth(rel: vec3f, k: i32) -> vec3f {
+    let d = rel - f.bore_at[k].xyz;
+    let way = f.bore_way[k];
+    let out = dot(d.xz, way.xy);
+    return vec3f(out, d.x * way.y - d.z * way.x - way.w * out * out, d.y - f.bore_climb[k] * out);
+}
+/// Whether a place lies under the arch, which is close enough to an ellipse above its straight walls.
+fn in_the_arch(p: vec3f, half_: f32) -> bool {
+    let wide = p.y / (half_ + 0.35);
+    let tall = max(p.z - 3.1, 0.) / 3.4;
+    return wide * wide + tall * tall < 1.;
+}
+/// Set by whatever is never inside a tunnel, however close to one it lies.
+var<private> outdoors: bool = false;
+/// Set by what knows for itself how many metres it is inside.
+var<private> known_depth: f32 = -1.;
+/// How far a place is inside a tunnel: 0 in the open and 1 where no daylight comes.
+fn shut_in(rel: vec3f) -> f32 {
+    if f.bore_at[0].w <= 0. || outdoors { return 0.; }
+    if known_depth >= 0. { return smoothstep(-1., 30., known_depth); }
+    var deep = -9.;
+    // From inside nothing but the tunnel can be seen between its ends.
+    if f.below.w > 0.5 { deep = -max(from_mouth(rel, 0).x, from_mouth(rel, 1).x); }
+    for (var k = 0; k < 4; k++) {
+        let half_ = f.bore_at[k].w;
+        if half_ <= 0. { break; }
+        let p = from_mouth(rel, k);
+        // Farther in than this a bend may have led the tunnel elsewhere, and nobody outside can tell.
+        if p.x < 0. && p.x > -110. && p.z > -2. && in_the_arch(p, half_) { deep = max(deep, min(-p.x, f.bore_long[k] + p.x)); }
+    }
+    return smoothstep(-1., 30., deep);
+}
+/// What lamps under the roof of a tunnel give to whatever passes below them.
+const TUNNEL_LAMPS = vec3f(1., 0.66, 0.34);
+
 /// Puts the air between a surface and the eye.
 fn aerial(colour: vec3f, rel: vec3f) -> vec3f {
     let clear = 1. - (1. - clearness(rel)) * 0.985;
     let ray = normalize(rel);
     let toward = max(0., dot(ray, f.sun.xyz));
-    let warmth = max(pow(toward, 12.) * 0.45, smoothstep(2500., 8000., length(rel)));
+    let glare = pow(toward, 12.);
+    let warmth = max(glare * 0.45, smoothstep(2500., 8000., length(rel)));
     // Mist in moonlight is brighter than the dark land behind it.
     let near_tint = mix(vec3f(0.46, 0.72, 1.14), vec3f(1.05, 1.35, 1.6), saturate((-0.08 - f.sun.y) / 0.16));
     let tint = mix(near_tint, vec3f(1.), warmth);
-    let sky = air_colour(ray) * mix(tint, vec3f(1.), saturate1(f.air.y * 600.));
-    return mix(sky * (1. - f.below.w * 0.9), colour, clear);
+    let sky_light = air_colour(ray);
+    let sky = sky_light * mix(tint, vec3f(1.), saturate1(f.air.y * 600.));
+    // Blue mids separate successive ridges. Approach the sky only on the
+    // last ridge, preserving the contrast of sunlit snow above the valley.
+    let veil = mix(vec3f(0.18, 0.45, 0.84), vec3f(1.22, 1.38, 1.51), smoothstep(0.60, 1., 1. - clear));
+    let scatter = mix(sky, sky_light * veil, mountain_day() * (1. - 0.6 * glare));
+    return mix(scatter * (1. - 0.9 * shut_in(rel)), colour, clear);
 }
 
 // ---- surfaces ----
@@ -324,9 +394,10 @@ fn window_light(luck: f32) -> vec3f {
 fn lit(s: Surface) -> vec3f {
     let v = -normalize(s.rel);
     let hill = hills(s.rel);
-    let dark = 1. - f.below.w;
+    let shut = shut_in(s.rel);
+    let dark = 1. - shut;
     let sun = hill.x * dark * sun_near(s.rel, s.face);
-    let enclosed = s.open * mix(1., 0.13, f.below.w);
+    let enclosed = s.open * mix(1., 0.03, shut);
     let open = enclosed * hill.y;
     let f0 = mix(vec3f(0.04), s.albedo, s.metal);
     let body = s.albedo * (1. - s.metal);
@@ -337,6 +408,7 @@ fn lit(s: Surface) -> vec3f {
     light += body * vec3f(1.05, 1.1, 0.6) * f.sunlight.rgb * s.through * behind * sun;
     light += specular(s.normal, v, f.caster.xyz, s.rough, f0) * f.sunlight.rgb * PI * sun;
     light += body * (skylight(s.normal.y, hill.y) + homelight(hill.z) * s.homely) * enclosed;
+    light += body * TUNNEL_LAMPS * shut * s.open * (0.20 + 0.09 * s.normal.y);
     let nv = saturate1(dot(s.normal, v));
     light += mirrored(reflect(-v, s.normal), s.rough) * sheen(f0, s.rough, nv) * open;
     return light + lamplight(s, v, f0) + s.glow;

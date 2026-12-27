@@ -1,5 +1,6 @@
 //! Everyone else on the road. Each kind of vehicle and wheel is drawn in one go, however many there are.
 mod cargo;
+mod fleet;
 mod distant;
 mod ride;
 mod stops;
@@ -28,6 +29,7 @@ const FADE: f32 = 0.7;
 const VIEWS: usize = 1 + CASCADES;
 /// Six kinds of vehicles and three of wheels, each in two levels of detail.
 const SHAPES: usize = 18;
+const LOADS: usize = SHAPES + fleet::COUNT;
 const PARTS: usize = 4096;
 const GLARES: usize = 512;
 
@@ -78,6 +80,7 @@ pub struct TrafficLayer {
     fading: w::RenderPipeline,
     shadow: w::RenderPipeline,
     glare: w::RenderPipeline,
+    parking: fleet::parking::Parking,
     stops: Vec<stops::Stop>,
     rides: Vec<Ride>,
     gone: Vec<Ride>,
@@ -90,6 +93,7 @@ pub struct TrafficLayer {
     sorted: Vec<(usize, Part)>,
     packed: Vec<Part>,
     shining: Vec<Glare>,
+    circuits: Vec<[f32; 4]>,
     /// Vehicles in the picture.
     pub seen: usize,
 }
@@ -98,10 +102,12 @@ impl TrafficLayer {
     pub fn new(core: &Core, land: &world::Land) -> anyhow::Result<Self> {
         let props = Props::load()?;
         let mut meshes: Vec<_> = props.shapes[..SHAPES / 2].iter().flat_map(|d| [d.high.clone(), d.low.clone()]).collect();
+        meshes.extend(fleet::meshes());
         meshes.extend(cargo::loads());
         meshes.extend(stops::meshes(&props));
         let (vertices, indices, shapes) = pool(&core.device, "traffic", &meshes);
         let atlas = array_texture(&core.device, &core.queue, "traffic atlas", &props.atlas, Mips::Average);
+        let signs = array_texture(&core.device, &core.queue, "fleet paint", &fleet::atlas()?, Mips::Average);
         let d = &core.device;
         let buffer = |label, size: usize| d.create_buffer(&w::BufferDescriptor { label: Some(label), size: size as u64, usage: w::BufferUsages::STORAGE | w::BufferUsages::COPY_DST, mapped_at_creation: false });
         let parts = buffer("traffic parts", PARTS * size_of::<Part>());
@@ -118,12 +124,12 @@ impl TrafficLayer {
             ty: w::BindingType::Texture { sample_type: w::TextureSampleType::Float { filterable: true }, view_dimension: w::TextureViewDimension::D2Array, multisampled: false },
             count: None,
         };
-        let layout = d.create_bind_group_layout(&w::BindGroupLayoutDescriptor { label: Some("traffic"), entries: &[storage, picture] });
+        let layout = d.create_bind_group_layout(&w::BindGroupLayoutDescriptor { label: Some("traffic"), entries: &[storage, picture, w::BindGroupLayoutEntry { binding: 2, ..picture }] });
         let glare_layout = d.create_bind_group_layout(&w::BindGroupLayoutDescriptor { label: Some("traffic glare"), entries: &[storage] });
         let group = d.create_bind_group(&w::BindGroupDescriptor {
             label: Some("traffic"),
             layout: &layout,
-            entries: &[w::BindGroupEntry { binding: 0, resource: parts.as_entire_binding() }, w::BindGroupEntry { binding: 1, resource: w::BindingResource::TextureView(&atlas) }],
+            entries: &[w::BindGroupEntry { binding: 0, resource: parts.as_entire_binding() }, w::BindGroupEntry { binding: 1, resource: w::BindingResource::TextureView(&atlas) }, w::BindGroupEntry { binding: 2, resource: w::BindingResource::TextureView(&signs) }],
         });
         let glare_group = d.create_bind_group(&w::BindGroupDescriptor { label: Some("traffic glare"), layout: &glare_layout, entries: &[w::BindGroupEntry { binding: 0, resource: glares.as_entire_binding() }] });
         let shader = core.shader("traffic", &[include_str!("traffic.wgsl")]);
@@ -131,6 +137,7 @@ impl TrafficLayer {
         let shine = core.shader("traffic glare", &[include_str!("glare.wgsl")]);
         let glare = core.pipeline(&Paint { groups: &[&glare_layout], cull: None, ..Paint::new("traffic glare", &shine, Kind::Add) });
         Ok(Self {
+            parking: fleet::parking::Parking::new(land),
             stops: stops::all(land),
             solid: make(Kind::Opaque, Some("fragment")),
             fading: make(Kind::Opaque, Some("fading_fragment")),
@@ -152,6 +159,7 @@ impl TrafficLayer {
             sorted: vec![],
             packed: vec![],
             shining: vec![],
+            circuits: vec![],
             seen: 0,
         })
     }
@@ -165,6 +173,7 @@ impl TrafficLayer {
         }
         self.rides.truncate(cars.len());
         let cut = std::mem::replace(&mut self.cuts, cuts) != cuts;
+        self.parking.follow(watch, cut);
         for stop in &mut self.stops { stop.follow(watch, cars, cut); }
         if cut {
             self.gone.clear();
@@ -205,10 +214,10 @@ impl TrafficLayer {
         self.seen = 0;
         // Lamps are lit at dusk, and in fog.
         let dim = view.night.max((view.air.veil * 2.2).min(0.75));
-        let mut fates: Vec<[f32; 4]> = Vec::with_capacity(self.rides.len() + self.gone.len());
+        self.circuits.clear();
         for ride in self.rides.iter_mut().chain(&mut self.gone).filter(|r| r.car.here) {
             let lit = ride.lamps(view.time, dim);
-            fates.push(lit);
+            self.circuits.push(lit);
             shine(ride, view, dim, lamps, &mut self.shining);
         }
         for v in 0..VIEWS {
@@ -217,7 +226,9 @@ impl TrafficLayer {
             if v > 0 && !view.fresh[v - 1] {
                 continue;
             }
-            for (ride, lamps) in self.rides.iter().chain(&self.gone).filter(|r| r.car.here).zip(&fates) {
+            let moving = self.rides.iter().chain(&self.gone).filter(|r| r.car.here).zip(&self.circuits);
+            let parked = self.parking.visible().map(|r| (r, &[0.; 4]));
+            for (ride, lamps) in moving.chain(parked) {
                 let car = &ride.car;
                 let reach = f64::from(car.size[2]) * 0.6 + 0.3;
                 let (lo, hi) = (car.at - DVec3::new(reach, 0.8, reach), car.at + DVec3::new(reach, f64::from(car.size[1]) + 0.8, reach));
@@ -256,16 +267,26 @@ impl TrafficLayer {
                 for &(level, fade) in levels {
                     let part = |m: Mat4, wheel: f32| {
                         let r = m.transpose();
-                        Part { rows: [r.x_axis.to_array(), r.y_axis.to_array(), r.z_axis.to_array()], paint: ride.paint.extend(ride.dirt).to_array(), lamps: *lamps, more: [fade, wheel, car.name as f32, (ride.trim + 8 * u32::from(car.boarding.is_some())) as f32] }
+                        Part { rows: [r.x_axis.to_array(), r.y_axis.to_array(), r.z_axis.to_array()], paint: ride.paint.extend(ride.dirt).to_array(), lamps: *lamps, more: [fade, wheel, car.name as f32, (ride.trim + 8 * u32::from(car.boarding.is_some()) + 16 * ride.plate + 256 * u32::from(ride.reversing())) as f32] }
                     };
-                    self.sorted.push((car.name * 2 + level, part(body, 0.)));
+                    let shape = ride.variant.map_or(car.name * 2, fleet::Body::mesh);
+                    self.sorted.push((shape + level, part(body, 0.)));
                     if ride.trim < 3 && (v == 0 || far < WHEEL_SHADOWS) {
-                        let load = match car.name { 0 => Some(0), 2 => Some(1), 4 => Some(2), _ => None };
+                        let load = match car.name { 0 => Some(0), 2 if ride.variant != Some(fleet::Body::Tourer) => Some(1), 4 => Some(2), _ => None };
                         if let Some(n) = load {
-                            self.sorted.push((SHAPES + n, part(body, 0.)));
+                            self.sorted.push((LOADS + n, part(body, 0.)));
                         }
                     }
                     if far < if v == 0 { WHEELS_SEEN } else { WHEEL_SHADOWS } {
+                        if ride.variant == Some(fleet::Body::Taxi) {
+                            // Tailgate spare shares the wheel mesh but rides on the springs.
+                            let spare = Mat4::from_scale_rotation_translation(
+                                Vec3::splat(wheels.scale),
+                                glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+                                Vec3::new(-0.11, 1.115, -2.217),
+                            );
+                            self.sorted.push((wheels.shape * 2 + level, part(body * spare, 1.)));
+                        }
                         self.sorted.extend((0..wheels.places.len()).map(|k| (wheels.shape * 2 + level, part(frame * ride.wheel(k), 1.))));
                     }
                 }
@@ -316,8 +337,13 @@ fn shine(ride: &Ride, view: &View, dim: f32, lamps: &mut Lamps, glares: &mut Vec
     let ahead = toward > 0.;
     let bright = power * if ahead { 0.25 + 1.15 * facing.powi(6) } else { (if ride.braking { 0.46 } else { 0.22 }) * (0.3 + 0.7 * facing) };
     let high = [0.95, 0.95, 0.86, 0.72, 0.76, 0.85][car.name];
+    let lens = ride.variant.map(|model| (ride.body(ride.base(view.camera.eye)), model.lens(ahead)));
     for side in if bike { &[0.][..] } else { &[1., -1.] } {
-        let at = gaze + car.turn * Vec3::new(side * width * 0.36, high, length * if ahead { 0.5 } else { -0.5 });
+        let at = if let Some((body, p)) = lens {
+            body.transform_point3(Vec3::new(p.x * side, p.y, p.z))
+        } else {
+            gaze + car.turn * Vec3::new(side * width * 0.36, high, length * if ahead { 0.5 } else { -0.5 })
+        };
         let tone = if ahead { [1., 0.86, 0.62, bright] } else { [1., 0.09, 0.05, bright] };
         glares.push(Glare { at: at.to_array(), size: if ahead { 1. } else { 0.4 }, tone });
     }

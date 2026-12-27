@@ -294,7 +294,8 @@ fn paint_with(land: &Land, s: &Survey, Brush { far, lines, growing }: Brush, p: 
             let bare = if matches!(cover, Cover::Bare | Cover::Snow) { 0.3 } else { 0.0 };
             let ragged = (small - 0.5) * 0.28 + (middle - 0.5) * 0.3;
             let mut rock = smoothstep(0.78 - bare, 1.12 - bare, steep + ragged);
-            let gap = f64::from(s.gap[k]);
+            // So far away that no deck is drawn, the painted road has to stand in for it.
+            let gap = if lines && s.under_bridge(land, k) { FAR } else { f64::from(s.gap[k]) };
             if rock > 0.0 {
                 // Beds of rock lie tilted and folded, and come out darker here and there.
                 let bed = value_noise(y * 0.24 + x * 0.05 - z * 0.034 + (middle - 0.5) * 3.2 + (small - 0.5) * 0.7, broad * 9.0, 507);

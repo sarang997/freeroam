@@ -1,4 +1,9 @@
 //! Everyone else on the roads of the journey.
+mod nature;
+mod overtaking;
+mod visits;
+mod yard;
+
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, OnceLock};
 
@@ -10,6 +15,9 @@ use crate::math::{clamp, multiply_quat};
 use crate::physics::Physics;
 use crate::traffic::{f, lean, Mode, Vehicle, VehicleName, REACH, RETURN_SECONDS, VEHICLE_STATE_SIZE};
 use crate::world::SimWorld;
+pub use nature::Nature;
+pub use overtaking::Pass;
+pub use visits::{Berth, Visit};
 
 /// Names in the order of the tables below.
 const NAMES: [VehicleName; 6] = [VehicleName::Bus, VehicleName::Lorry, VehicleName::Jeep, VehicleName::Car, VehicleName::Pickup, VehicleName::Bike];
@@ -54,6 +62,8 @@ const HARDEST: f64 = 7.8;
 const ELBOW: f64 = 0.24;
 /// Metres ahead at which drivers look for something in the way.
 const SIGHT: f64 = 130.0;
+/// The same for somebody who creeps out round a truck that stands in the lane.
+const HARD_OVER: f64 = 0.55;
 /// Seconds after which nobody expects a truck that stands on the road to drive on.
 const PARKED: f64 = 4.0;
 /// Metres sideways for each metre ahead, at the sharpest.
@@ -61,6 +71,8 @@ const SHARPEST: f64 = 0.42;
 /// Side force of a change of lane, in m/s², and of one in a hurry.
 const GENTLE: f64 = 1.2;
 const BRISK: f64 = 2.3;
+/// Seconds for which somebody stands before a junction that is blocked before it squeezes in.
+const PATIENCE: f64 = 24.0;
 /// The same on the way round a corner.
 const CORNER: f64 = 2.4;
 /// How far wheels turn, as the tangent of their angle.
@@ -105,6 +117,9 @@ pub struct Being {
     pub z: f64,
     pub vx: f64,
     pub vz: f64,
+    /// Which way it points, for one of these.
+    pub hx: f64,
+    pub hz: f64,
     /// Its place in `vehicles`, for one of these, and which way that one drives.
     pub user: Option<u32>,
     pub way: Way,
@@ -112,11 +127,21 @@ pub struct Being {
     pub guest: bool,
     /// True for things that will not go away by themselves.
     pub fixed: bool,
+    /// Where it means to be, measured like `aside`.
+    pub intent: f64,
+    /// Where the corner ends that it is driving round.
+    pub corner: Option<(f64, f64)>,
+    /// On its way past somebody, and with no time left to get in.
+    pub passing: bool,
+    pub pressed: bool,
+    /// Wants past whoever is in front, or shows whoever is behind that the road is clear.
+    pub asks: bool,
+    pub waves: bool,
 }
 
 impl Being {
     pub const fn new(user: Option<u32>) -> Self {
-        Self { road: -1, s: 0.0, aside: 0.0, speed: 0.0, half_length: 2.0, half_width: 0.95, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vz: 0.0, user, way: 0, guest: false, fixed: false }
+        Self { road: -1, s: 0.0, aside: 0.0, speed: 0.0, half_length: 2.0, half_width: 0.95, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vz: 0.0, hx: 0.0, hz: 0.0, user, way: 0, guest: false, fixed: false, intent: 0.0, corner: None, passing: false, pressed: false, asks: false, waves: false }
     }
 }
 
@@ -127,6 +152,8 @@ pub struct Halt {
     pub out: f64,
     pub seconds: f64,
     pub arrived: bool,
+    /// Set for whoever parks in a space and stays until released.
+    pub visit: Option<Visit>,
 }
 
 /// One end of a turn: a road, the way it is driven, and the place on it.
@@ -162,24 +189,6 @@ pub enum Chosen {
     Way(Crossing),
 }
 
-/// One temperament per journey, never re-rolled during a manoeuvre.
-/// The ordinary range matches the original journey simulation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Temper { Regular, Brisk, Impatient }
-
-impl Temper {
-    fn choose(name: VehicleName, draw: f64) -> Self {
-        if !matches!(name, VehicleName::Car | VehicleName::Jeep | VehicleName::Bike) { return Self::Regular; }
-        if draw < 0.04 { Self::Impatient } else if draw < 0.29 { Self::Brisk } else { Self::Regular }
-    }
-
-    fn urgency(self, road: RoadKind, grip: f64) -> f64 {
-        if road > RoadKind::Hill { return 0.; }
-        let amount = match self { Self::Regular => 0., Self::Brisk => 0.48, Self::Impatient => 1. };
-        amount * clamp((grip - 0.76) / 0.24, 0., 1.) * if road == RoadKind::Hill { 0.65 } else { 1. }
-    }
-}
-
 /// One vehicle of the pool, with whatever its driver has in mind.
 pub struct RoadUser {
     pub vehicle: Vehicle,
@@ -193,16 +202,32 @@ pub struct RoadUser {
     pub lane: usize,
     /// What makes this driver faster or slower than others.
     pub haste: f64,
-    temper: Temper,
+    /// What sort of person drives it.
+    pub nature: &'static Nature,
     /// Seconds until lanes are thought about again.
     pub mull: f64,
     /// Driving on the wrong side to get past something.
     pub passing: bool,
+    pub pass: Pass,
+    /// Seconds for which something slower has held it up.
+    pub held: f64,
+    /// Wants past whoever is in front, and shows whoever is behind that the road is clear.
+    pub asks: bool,
+    pub waves: bool,
+    /// Metres each second at which it shunts to and fro in a tight spot, forwards or back.
+    pub shunt: f64,
+    /// Metres that it still wants to roll back, and seconds until it may do so again.
+    reverse: f64,
+    rested: f64,
+    /// Seconds until it lets somebody by again.
+    calm: f64,
     /// Seconds for which it lets others by.
     pub polite: f64,
     /// Standing at the edge of the road with its hazard lights on.
     pub broken: bool,
     pub halt: Option<Halt>,
+    /// The last place beside the road that its driver thought about.
+    called: u32,
     pub stretch: usize,
     pub turn: Option<Turn>,
     /// Whether the way on from the end of this stretch has been chosen.
@@ -238,12 +263,21 @@ impl RoadUser {
             out: 0.0,
             lane: 0,
             haste: 1.0,
-            temper: Temper::Regular,
+            nature: &nature::PLAIN,
             mull: 0.0,
             passing: false,
+            pass: Pass::default(),
+            held: 0.0,
+            asks: false,
+            shunt: 0.0,
+            reverse: 0.0,
+            rested: 0.0,
+            waves: false,
+            calm: 0.0,
             polite: 0.0,
             broken: false,
             halt: None,
+            called: 0,
             stretch: 0,
             turn: None,
             chosen: Chosen::Nothing,
@@ -304,10 +338,16 @@ impl RoadUser {
         }
         if let Some(halt) = &self.halt {
             // Out again to the right once the stop is nearly over.
-            return if halt.arrived { [false, halt.seconds < 2.0] } else { [true, false] };
+            let near = halt.visit.is_none() || (halt.s - self.along) * self.way() < visits::SIGNALS;
+            return if halt.arrived { [false, halt.seconds < 2.0] } else { [near, false] };
         }
         if self.passing {
-            return [false, self.out > -0.6];
+            let across = if self.lively() { self.pass.out + 0.5 } else { -0.6 };
+            return [false, self.nature.signals && !self.pass.back && self.out > across];
+        }
+        // Lorries tell whoever is behind that nothing comes.
+        if self.waves && self.polite > 0.0 {
+            return [false, true];
         }
         // On its way across to another lane, or back from the wrong side.
         let drift = self.get(f::DRIFT);
@@ -317,6 +357,12 @@ impl RoadUser {
     /// Whether it is about to leave its road.
     fn leaves(&self) -> bool {
         self.turn.as_ref().is_some_and(|t| !t.to.through)
+    }
+
+    /// Whether it drives as people do in the hills, and not as in the original.
+    #[inline]
+    fn lively(&self) -> bool {
+        *self.nature != nature::PLAIN
     }
 
     fn is(&self, o: &Being) -> bool {
@@ -413,6 +459,7 @@ struct Scene {
     limits: Vec<OnceLock<Box<[f32]>>>,
     beings: Vec<Being>,
     guests: Vec<Being>,
+    berths: Vec<Berth>,
     tick: i32,
     grip: f64,
     /// Middle of the window in the world.
@@ -435,6 +482,7 @@ impl RoadTraffic {
             limits: land.roads.iter().map(|_| OnceLock::new()).collect(),
             beings: Vec::with_capacity(160),
             guests: Vec::with_capacity(8),
+            berths: Vec::new(),
             tick: 0,
             grip: 1.0,
             origin: sim.origin,
@@ -613,6 +661,10 @@ impl RoadTraffic {
             let stood = &mut self.stood[n];
             *stood = if hypot(l.x, l.z) < 0.3 { *stood + STEP_SECONDS } else { 0.0 };
             scene.guests[n] = Being { fixed: *stood > PARKED, ..scene.admit(&p, &l) };
+            if self.varied_drivers {
+                let seen = scene.turned(scene.guests[n], &truck.rotation(&sim.physics));
+                scene.guests[n] = seen;
+            }
         }
         scene.guests.truncate(self.near.len());
         self.stood.truncate(self.near.len());
@@ -632,6 +684,9 @@ impl RoadTraffic {
         scene.beings.extend_from_slice(&self.obstacles);
         scene.beings.extend_from_slice(&self.rocks);
         scene.beings.extend_from_slice(&self.walkers);
+        if !scene.berths.is_empty() {
+            scene.count_berths(vehicles);
+        }
         for v in vehicles.iter_mut().filter(|v| v.here) {
             let timer = v.get(f::TIMER) + STEP_SECONDS;
             v.set(f::TIMER, timer);
@@ -673,7 +728,7 @@ impl RoadTraffic {
         for v in self.vehicles.iter_mut().filter(|v| v.here) {
             let d = hypot(v.position.x + ox - x, v.position.z + oz - z);
             if (d > GONE
-                || (v.chosen == Chosen::End && v.speed() < 0.2 && d > 130.0 && !v.broken)
+                || (v.chosen == Chosen::End && v.speed() < 0.2 && d > 130.0 && !v.broken && !v.parked())
                 || (v.mode() == Mode::Loose && d > 170.0 && v.get(f::TIMER) > 12.0)
                 || (!v.broken && v.waiting() > 24.0 && d > 140.0))
                 && unseen(v, d)
@@ -716,7 +771,9 @@ impl RoadTraffic {
             sum += DENSITY[road.kind[i] as usize] * ROAD_STEP;
             true
         });
-        self.wanted = (self.vehicles.len() - 3).min(js_round(sum * self.bustle) as usize);
+        // Those who stand beside the road are not on it.
+        let resting = self.vehicles.iter().filter(|v| v.here && v.parked()).count();
+        self.wanted = (self.vehicles.len() - 3).min(js_round(sum * self.bustle) as usize + resting);
     }
 
     /// Tries once to put a vehicle on the road somewhere between two distances from a place.
@@ -795,10 +852,14 @@ impl RoadTraffic {
         if v.broken {
             v.out = f64::from(line.paved[i]) - v.kind.width / 2.0 + 0.35;
         }
-        v.temper = if self.varied_drivers { Temper::choose(name, chance(9)) } else { Temper::Regular };
+        v.nature = if self.varied_drivers { Nature::choose(name, chance(9)) } else { &nature::PLAIN };
+        (v.pass, v.held, v.calm, v.asks, v.waves) = (Pass::default(), 0.0, 0.0, false, false);
         v.haste = 0.86 + chance(7) * 0.28;
         v.stretch = scene.crossings.stretch_at(road, v.along);
-        (v.turn, v.halt, v.chosen) = (None, None, Chosen::Nothing);
+        if v.lively() && scene.stub(v.stretch, v.dir) {
+            return false;
+        }
+        (v.turn, v.halt, v.chosen, v.called) = (None, None, Chosen::Nothing, 0);
         v.passing = false;
         (v.polite, v.quiet, v.flash, v.honks) = (0.0, 0.0, 0.0, 0);
         (v.veer, v.push) = (0.0, 0.0);
@@ -851,7 +912,7 @@ fn retire(v: &mut RoadUser, physics: &mut Physics) {
     v.set(f::V, 0.0);
     v.position.y = -900.0;
     v.being.road = -1;
-    v.turn = None;
+    (v.turn, v.halt) = (None, None);
     v.jumps += 1;
 }
 
@@ -879,6 +940,23 @@ impl Scene {
         g
     }
 
+    /// A truck that stands across the road takes more of its width, and less of its length.
+    fn turned(&self, mut g: Being, q: &Quat) -> Being {
+        (g.hx, g.hz) = (2.0 * (q.x * q.z + q.w * q.y), 1.0 - 2.0 * (q.x * q.x + q.y * q.y));
+        if g.road < 0 {
+            return g;
+        }
+        let line = &self.land.roads[g.road as usize];
+        let i = sample_at(line, g.s);
+        let (hx, hz) = (f64::from(line.hx[i]), f64::from(line.hz[i]));
+        let (along, across) = ((g.hx * hx + g.hz * hz).abs().min(1.0), (g.hx * hz - g.hz * hx).abs().min(1.0));
+        let (long, wide) = (g.half_length, g.half_width);
+        g.half_width = wide * along + long * across;
+        g.half_length = long * along + wide * across;
+        g.intent = g.aside;
+        g
+    }
+
     fn note(&self, v: &mut RoadUser) {
         let mut own = v.being;
         own.half_length = v.kind.length / 2.0;
@@ -887,13 +965,20 @@ impl Scene {
         own.s = v.along;
         own.aside = v.way() * v.out;
         own.speed = v.speed() * v.way();
-        own.fixed = v.broken;
+        // Whoever stands in a space is driven round, and not waited for.
+        own.fixed = v.broken || v.halt.is_some_and(|h| h.arrived && h.visit.is_some());
         own.way = v.dir;
+        own.intent = if v.passing { v.way() * v.pass.out } else { own.aside };
+        own.corner = v.curve().map(|c| c.spot(c.long)).map(|p| (p.x, p.z));
+        own.passing = v.passing && v.lively();
+        own.pressed = own.passing && v.pass.pressed;
+        (own.asks, own.waves) = (v.asks, v.waves && v.polite > 0.0);
         if v.mode() == Mode::Loose {
             own.x = v.get(f::POSE) + self.origin.0;
             own.y = v.get(f::POSE + 1);
             own.z = v.get(f::POSE + 2) + self.origin.1;
             (own.vx, own.vz, own.speed) = (0.0, 0.0, 0.0);
+            (own.passing, own.pressed, own.asks) = (false, false, false);
             own.fixed = true;
             own.road = -1;
             if let Some(on) = self.net().nearest(own.x, own.z, 12.0, Some(own.y)) {
@@ -905,15 +990,35 @@ impl Scene {
         if v.mode() == Mode::Return {
             own.speed = 0.0;
         }
+        if let Some(path) = v.halt.and_then(|h| h.visit).and_then(|x| x.path) {
+            let (sn, cs) = path.yaw.sin_cos();
+            let (l, w) = (own.half_length, own.half_width);
+            own.half_length = l * cs.abs() + w * sn.abs();
+            own.half_width = w * cs.abs() + l * sn.abs();
+        }
         let at = self.locate(v, 0.0, 0.0);
         (own.x, own.y, own.z) = (at.x, at.y, at.z);
         own.vx = at.hx * v.speed();
         own.vz = at.hz * v.speed();
+        (own.hx, own.hz) = (at.hx, at.hz);
         v.being = own;
     }
 
     /// The place `offset` metres ahead of the middle of a vehicle, and which way it faces there.
     fn locate(&self, v: &RoadUser, offset: f64, more: f64) -> Spot {
+        if let Some(path) = v.halt.and_then(|h| h.visit).and_then(|x| x.path).filter(|p| p.yaw != 0.) {
+            let (sn, cs) = path.yaw.sin_cos();
+            let way = v.way();
+            let mut at = self.net().spot(v.road, v.along + way * offset * cs, way * (v.out + offset * sn));
+            let (hx, hz) = (at.hx, at.hz);
+            at.hx = way * (hx * cs + hz * sn);
+            at.hz = way * (hz * cs - hx * sn);
+            let line = &self.land.roads[v.road];
+            let i = sample_at(line, v.along).clamp(1, line.count - 2);
+            let slope = (line.y[i + 1] - line.y[i - 1]) / (2. * ROAD_STEP);
+            at.bank = at.bank * cs - slope * sn;
+            return at;
+        }
         if let Some((turn, curve)) = v.turn.as_ref().and_then(|t| t.curve.as_ref().map(|c| (t, c))) {
             let g = turn.gone + offset;
             if g >= 0.0 && g <= curve.long {
@@ -945,12 +1050,15 @@ impl Scene {
         let mut best = Look { gap: range, other: None };
         let own = &v.being;
         let way = v.way();
-        let half = v.kind.width / 2.0 + ELBOW;
+        // After a long wait people fold their mirrors and squeeze through.
+        let half = v.kind.width / 2.0 + if v.waiting() > 14.0 && v.lively() { 0.02 } else { ELBOW };
         let turning = v.curve().is_some();
         // Which way it faces and how fast it goes only matter for those on other roads, who are few.
         let mut facing: Option<(f64, f64, f64)> = None;
         for (k, o) in self.beings.iter().enumerate() {
-            let free = if o.road == own.road && !turning {
+            // Somebody who turns is still on the way across, whatever road he is on by now.
+            let corner = o.corner.filter(|_| v.lively() && !turning && hypot(o.vx, o.vz) > 0.5 && v.waiting() < 6.0);
+            let free = if o.road == own.road && !turning && corner.is_none() {
                 let ahead = (o.s - own.s) * way;
                 if ahead <= 0.0 || ahead > range + 12.0 || v.is(o) {
                     continue;
@@ -970,6 +1078,25 @@ impl Scene {
                     let at = self.locate(v, 0.0, 0.0);
                     (at.hx, at.hz, hypot(own.vx, own.vz))
                 });
+                if turning && v.lively() {
+                    // Along the way that it takes round the corner, and not where its nose points now.
+                    let Some(free) = self.along_turn(v, o, half, 9.0 + speed * 1.1) else { continue };
+                    if free < best.gap {
+                        best = Look { gap: free, other: Some(k) };
+                    }
+                    continue;
+                }
+                if let Some((ex, ez)) = corner {
+                    let (ex, ez) = (ex - own.x, ez - own.z);
+                    let there = |x: f64, z: f64| (x * hx + z * hz, x * hz - z * hx + out - v.out);
+                    let Some(free) = crossing(there(dx - o.hx * o.half_length, dz - o.hz * o.half_length), there(ex, ez), o.half_width + half + 0.2) else { continue };
+                    // The ends of something long swing out further than its way.
+                    let free = free - o.half_width - own.half_length - 0.4 - (o.half_length - 2.4).max(0.0) * 0.8;
+                    if free < best.gap && free < 10.0 + speed * speed / 6.0 {
+                        best = Look { gap: free, other: Some(k) };
+                    }
+                    continue;
+                }
                 let ahead = dx * hx + dz * hz;
                 let side = (dx * hz - dz * hx).abs();
                 if ahead <= 0.0 || ahead > 9.0 + speed * 1.1 || side > o.half_width + half + 0.3 {
@@ -986,6 +1113,33 @@ impl Scene {
             }
         }
         best
+    }
+
+    /// Metres of the way round a corner that are free before somebody who is in it. None for those beside it.
+    fn along_turn(&self, v: &RoadUser, o: &Being, half: f64, range: f64) -> Option<f64> {
+        // Two who have stood in each other's way at a corner for long let the one with the right of way scrape by.
+        let first = o.corner.is_none() || v.turn.as_ref().is_some_and(|t| !t.to.yields) || o.user.is_some_and(|k| (k as usize) < v.index);
+        if v.waiting() > if first { 14.0 } else { 22.0 } && hypot(o.vx, o.vz) < 0.3 && hypot(o.x - v.being.x, o.z - v.being.z) < o.half_length + v.being.half_length + 3.0 {
+            return None;
+        }
+        let half = half - if first && v.waiting() > 7.0 { 0.6 } else { 0.0 };
+        let mut g = 0.8;
+        while g < range {
+            let at = self.locate(v, g, 0.0);
+            // Its middle and both of its ends.
+            let long = (o.half_length - o.half_width).max(0.0);
+            let near = [-long, 0.0, long].into_iter().any(|k| {
+                let (dx, dz) = (o.x + o.hx * k - at.x, o.z + o.hz * k - at.z);
+                // Whoever comes the other way on another road is on his own side of it.
+                let comes = o.vx * at.hx + o.vz * at.hz < -1.0;
+                (dx * at.hx + dz * at.hz).abs() <= 0.6 && (dx * at.hz - dz * at.hx).abs() < o.half_width + half + if comes { -0.2 } else { 0.0 }
+            });
+            if near {
+                return Some(g - o.half_width - v.being.half_length);
+            }
+            g += 1.1;
+        }
+        None
     }
 
     /// Metres to whoever comes from behind in a band, and how fast they are.
@@ -1076,17 +1230,17 @@ impl Scene {
         let name = nth(v.name);
         let uphill = clamp(1.0 - climb.max(0.0) * LOADED[name], 0.42, 1.0);
         let downhill = clamp(1.0 + climb.min(0.0) * if LOADED[name] > 3.0 { 2.4 } else { 0.9 }, 0.6, 1.0);
-        let bends = f64::from(self.limit(v.road)[if v.dir == 1 { 0 } else { line.count } + i]) * (v.kind.lean * self.grip).sqrt();
+        let (hurry, side) = v.nature.pace(line.kind[i], self.grip);
+        let bends = f64::from(self.limit(v.road)[if v.dir == 1 { 0 } else { line.count } + i]) * (v.kind.lean * side * self.grip).sqrt();
         let town = if self.land.settled(line.x[i], line.z[i]) > 0.25 { 0.72 } else { 1.0 };
-        let urgency = v.temper.urgency(line.kind[i], self.grip);
-        let boost = if town < 1. { 0.05 } else { 0.35 };
-        let haste = v.haste + urgency * (1. + boost - v.haste);
+        // People, dogs and speed breakers slow down even those in a hurry.
+        let haste = v.haste * if town < 1.0 && hurry > 1.0 { 1.0 + (hurry - 1.0) * (0.4 + 0.25 * v.nature.eager) } else { hurry };
         let target = pace * HASTE[name] * haste * uphill * downhill * town * (0.55 + 0.45 * self.grip);
         target.min(bends)
     }
 
     fn steer(&self, v: &mut RoadUser) {
-        if v.broken {
+        if v.broken || self.rests(v) || self.in_yard(v) {
             return;
         }
         let line = &self.land.roads[v.road];
@@ -1096,15 +1250,28 @@ impl Scene {
         let name = nth(v.name);
         v.quiet += STEP_SECONDS;
         v.lane = v.lane.min(shape.lanes.len() - 1);
-        if v.mull <= 0.0 {
+        let lively = v.lively();
+        if lively && v.passing {
+            if v.curve().is_some() {
+                v.passing = false;
+            } else if self.looks(v) {
+                self.go_past(v, line, i);
+            }
+        } else if v.mull <= 0.0 {
             v.mull = 0.4 + hash2(self.tick, v.index as i32, 951) * 0.35;
             self.consider(v, line, i);
         }
         v.mull -= STEP_SECONDS;
         v.polite = (v.polite - STEP_SECONDS).max(0.0);
+        v.rested = (v.rested - STEP_SECONDS).max(0.0);
+        if lively && v.reverse > 0.0 {
+            return self.roll_back(v);
+        }
 
         let mut cruise = self.cruising(v, line, i);
-        if v.passing {
+        if lively {
+            cruise = self.alongside(v, line, i, cruise).min(self.narrow(v, line, i));
+        } else if v.passing {
             cruise = cruise.max((cruise * 1.3).min(30.0));
         }
         if v.polite > 0.0 {
@@ -1117,10 +1284,18 @@ impl Scene {
         cruise = cruise.min(self.pull_in(v));
 
         // Where to be across the road.
-        let wanted = v.halt.map_or_else(|| self.lane_place(v, line, i), |halt| halt.out);
+        let mut wanted = self.draws_in(v, line, i);
+        if lively {
+            wanted = self.elbow_room(v, wanted);
+        }
+        // Whoever pulls out round a truck that stands there turns the wheel first, and creeps until its nose is clear.
+        let creeps = lively && v.passing && speed < 5.0 && self.rounds(v);
+        if creeps {
+            cruise = cruise.min(2.4);
+        }
         if v.curve().is_none() {
             let across = clamp((wanted - v.out) * 0.9, -1.35, 1.35);
-            let angle = clamp(across / speed.max(2.2), -SHARPEST, SHARPEST);
+            let angle = if creeps { clamp((wanted - v.out) * 0.6, -HARD_OVER, HARD_OVER) } else { clamp(across / speed.max(2.2), -SHARPEST, SHARPEST) };
             // Nobody dawdles on the wrong side. A bend leaves less for anything else.
             let hurry = shape.median == 0.0 && lanes_differ(shape.lanes) && (v.passing || v.out < 0.0);
             let bend = speed * speed * f64::from(line.bend[i]).abs();
@@ -1142,9 +1317,8 @@ impl Scene {
 
         // Intelligent driver model: hurry toward the cruising speed, and hold back by how fast the gap closes.
         // Quicker launch, unchanged braking and emergency gap calculation.
-        let urgency = v.temper.urgency(line.kind[i], self.grip);
         let pull = v.kind.pull;
-        let launch = pull * (1. + 0.32 * urgency);
+        let launch = pull * (1.0 + 0.55 * v.nature.eager * v.nature.nerve(line.kind[i], self.grip)) * Self::floored(v);
         let ratio = speed / cruise.max(0.5);
         let mut a = if speed > cruise { (-BRAKE * 1.4).max((cruise - speed) * 2.2) } else { launch * (1.0 - ratio * ratio * ratio * ratio) };
         if let Some(o) = other {
@@ -1155,11 +1329,38 @@ impl Scene {
                 o.vx * at.hx + o.vz * at.hz
             };
             let standing = lead.abs() < 0.6;
-            let stop = if standing && o.fixed { (5.5 + v.kind.length * 0.35).max(swing(v, o)) } else { 2.1 };
+            let clear = || (5.5 + v.kind.length * 0.35).max(swing(v, o) + if lively && o.guest { 1.5 } else { 0.0 });
+            let stop = if standing && o.fixed {
+                clear()
+            } else if lively && o.guest && o.road == v.road as i32 {
+                // Whoever comes to a halt behind a truck leaves enough road to steer out round it.
+                2.1 + (clear() - 2.1) * clamp(1.0 - lead / 4.0, 0.0, 1.0)
+            } else {
+                2.1
+            };
             let slow = lead.max(-4.0);
-            let room = if v.passing { 1.6 } else { stop } + (speed * HEADWAY[name] * if v.passing { 0.4 } else { 1.0 } + (speed * (speed - slow)) / (2.0 * (pull * BRAKE).sqrt())).max(0.0);
-            let squeeze = room / gap.max(0.3);
-            a -= launch * squeeze * squeeze;
+            let room = if v.passing { 1.6 } else { stop } + (speed * HEADWAY[name] * v.nature.close * if v.passing { 0.4 } else { 1.0 } + (speed * (speed - slow)) / (2.0 * (pull * BRAKE).sqrt())).max(0.0);
+            if lively && lead < -0.6 && o.road == v.road as i32 {
+                // Both see it coming, and it only takes the brakes when it gets close.
+                a = a.min(self.head_on(v, o, gap));
+            } else {
+                let squeeze = room / gap.max(0.3);
+                a -= launch * squeeze * squeeze;
+                if lively && o.guest && lead > 0.6 {
+                    // Somebody cut in. As long as that one drives on, easing off opens the gap again, and only what is
+                    // needed to match its speed takes more than that.
+                    let closing = (speed - lead).max(0.0);
+                    let need = -closing * closing / (2.0 * (gap - 0.8).max(0.2));
+                    if a < need {
+                        // Less still once that one pulls away.
+                        let ease = BRAKE * 0.7 * (1.0 - clamp((lead - speed) / 3.0, 0.0, 0.85));
+                        a = need + ease * ((a - need) / ease).tanh();
+                    }
+                    if gap < speed * 0.35 {
+                        warn(v, 5.0);
+                    }
+                }
+            }
             // Somebody comes the wrong way.
             if lead < -2.0 && gap < 60.0 {
                 warn(v, 1.2);
@@ -1171,20 +1372,29 @@ impl Scene {
         let a = if speed > 0.0 || v.push > 0.0 { v.push } else { 0.0 };
         v.acceleration += (a - v.acceleration) * 0.2;
         // Bumper to bumper it stops at once, but not in no time.
-        v.set(f::V, if gap < 0.5 && other.is_some() { (speed - 0.25).min(2.0 + gap.max(0.0) * 6.0).max(0.0) } else { (speed + a * STEP_SECONDS).max(0.0) });
+        let brakes = HARDEST * (0.35 + 0.65 * self.grip);
+        v.set(f::V, if let (true, Some(o)) = (lively && gap < 0.5, other.filter(|o| o.guest)) {
+            // Even then no brakes are better than tyres on a road. If that is not enough, it runs into the truck.
+            let least = (o.speed * v.way()).max(0.0) + gap.max(0.0);
+            if speed > least { (speed - brakes * STEP_SECONDS).max(least) } else { (speed + a * STEP_SECONDS).max(0.0) }
+        } else if gap < 0.5 && other.is_some() { (speed - 0.25).min(2.0 + gap.max(0.0) * 6.0).max(0.0) } else { (speed + a * STEP_SECONDS).max(0.0) });
 
         let wait = v.get(f::WAIT);
-        if let (true, Some(o), None) = (gap < 10.0 && speed < 1.0, other, &v.halt) {
+        if let (true, Some(o), None) = (gap < if lively && other.is_some_and(|o| o.guest) { 17.0 } else { 10.0 } && speed < 1.0, other, &v.halt) {
             v.set(f::WAIT, wait + STEP_SECONDS);
             if v.get(f::WAIT) > 2.5 && o.user.is_none() {
                 let patience = 3.5 + hash2(v.index as i32, self.tick, 952) * 5.0;
                 warn(v, patience);
             }
-        } else if gap > 14.0 || speed > 2.5 {
+        } else if (gap > 14.0 || speed > 2.5) && !(lively && speed < 1.0 && v.turn.is_some()) {
             v.set(f::WAIT, (wait - STEP_SECONDS * 2.0).max(0.0));
         }
 
-        if self.caught(v, gap, if shape.median > 0.0 { 0.0 } else { shape.lanes[0] }) {
+        if lively && (self.back_off(v) || self.wriggle(v, gap, other, wanted)) {
+            return;
+        }
+        v.shunt = 0.0;
+        if !(lively && v.rested > 0.0) && self.caught(v, gap, other, if shape.median > 0.0 { 0.0 } else { shape.lanes[0] }) {
             return;
         }
         let step = v.speed() * STEP_SECONDS;
@@ -1192,15 +1402,23 @@ impl Scene {
     }
 
     /// Someone who is stuck on the wrong side rolls back until there is room in the right lane.
-    fn caught(&self, v: &mut RoadUser, gap: f64, lane: f64) -> bool {
+    fn caught(&self, v: &mut RoadUser, gap: f64, other: Option<&Being>, lane: f64) -> bool {
         // Whoever still moves is on his way past.
-        if v.out > 0.3 || lane == 0.0 || v.curve().is_some() || v.waiting() < 2.5 || gap > 6.0 || v.speed() > 0.2 {
+        if v.out > if v.lively() && v.passing { lane - 0.6 } else { 0.3 } || lane == 0.0 || v.curve().is_some() || v.waiting() < 2.5 || gap > 6.0 || v.speed() > 0.2 {
             return false;
         }
         if self.behind(v, v.out).0 < 1.5 {
             return false;
         }
+        // While nobody comes, it may as well go on round a truck that stands there.
+        if v.lively() && other.is_some_and(|o| o.guest) && self.oncoming(v, 45.0, 0.0) >= 45.0 {
+            return false;
+        }
         v.passing = false;
+        if v.lively() {
+            v.reverse = (v.kind.length + 3.0).min(self.behind(v, v.out).0 - 1.2);
+            return v.reverse > 0.0;
+        }
         let free = self.behind(v, lane).0 > 1.5 && self.look(v, lane, 12.0).gap > 3.0;
         // Backwards, with the tail toward its own side when that is free.
         v.bear(if free { -SHARPEST } else { 0.0 }, -1.1, GENTLE);
@@ -1249,7 +1467,7 @@ impl Scene {
             return if self.oncoming(v, 38.0, 0.0) < 38.0 || v.polite > 0.0 || self.crowded(v) { (edge + 0.6).max(0.9) } else { 0.0 };
         }
         if v.passing {
-            return -shape.lanes[0].min(edge.max(0.4));
+            return if v.lively() { v.pass.out } else { -shape.lanes[0].min(edge.max(0.4)) };
         }
         let mut own = shape.lanes[v.lane];
         if shape.median == 0.0 {
@@ -1267,6 +1485,9 @@ impl Scene {
                     own = own.max(edge + 0.3);
                 }
             }
+            if v.lively() {
+                own = self.make_room(v, line, i, own);
+            }
         }
         own
     }
@@ -1280,7 +1501,7 @@ impl Scene {
         let Look { gap, other } = self.look(v, lanes[k], SIGHT);
         let lead = other.map_or(want, |o| self.beings[o].speed * v.way());
         let speed = v.speed();
-        let reach = 3.0 + speed * HEADWAY[nth(v.name)] + ((speed * (speed - lead)) / (2.0 * (v.kind.pull * BRAKE).sqrt())).max(0.0);
+        let reach = 3.0 + speed * HEADWAY[nth(v.name)] * v.nature.close + ((speed * (speed - lead)) / (2.0 * (v.kind.pull * BRAKE).sqrt())).max(0.0);
         // Traffic that is as fast as this driver wants to go is no reason to move.
         let squeeze = reach / gap.max(0.5);
         let held = if lead >= want && gap > reach { 0.0 } else { -(squeeze * squeeze) - (want - lead).max(0.0) * clamp(1.4 - gap / 90.0, 0.0, 1.0) * 0.25 };
@@ -1295,14 +1516,14 @@ impl Scene {
         let shape = &ROAD_SHAPES[line.kind[i] as usize];
         let lanes = shape.lanes;
         let want = self.free(v, line, i);
-        if self.stops_here(v, line) {
+        if self.calls(v, line) || self.stops_here(v, line) {
             return;
         }
         let way = v.way();
         if shape.median > 0.0 {
             let here = self.force(v, lanes, v.lane, want);
             let mut best = v.lane;
-            let mut gain = 0.55 - 0.2 * v.temper.urgency(line.kind[i], self.grip);
+            let mut gain = 0.55 - 0.3 * v.nature.eager;
             for k in [v.lane as i32 + 1, v.lane as i32 - 1] {
                 if k < 0 || k as usize >= lanes.len() {
                     continue;
@@ -1322,11 +1543,14 @@ impl Scene {
             return;
         }
         // Horn before a blind bend, as the signs ask.
-        if v.speed() > 3.0 && turning(line, i, 2 * v.dir, 9 * v.dir).abs() > 1.15 && turning(line, i, -6 * v.dir, 0).abs() < 0.7 && hash2(i as i32 >> 3, v.index as i32, 955) < 0.42 {
+        if v.speed() > 3.0 && turning(line, i, 2 * v.dir, 9 * v.dir).abs() > 1.15 && turning(line, i, -6 * v.dir, 0).abs() < 0.7 && hash2(i as i32 >> 3, v.index as i32, 955) < v.nature.horn {
             warn(v, 8.0);
         }
         if lanes[0] == 0.0 {
             return;
+        }
+        if v.lively() {
+            return self.itch(v, line, i);
         }
         let own = lanes[0];
         let ahead = self.look(v, own, 60.0);
@@ -1352,8 +1576,7 @@ impl Scene {
             return;
         }
         let standing = slow < 0.6;
-        let urge = v.temper.urgency(line.kind[i], self.grip);
-        let patient = if standing { ahead.gap > 15.0 || v.waiting() < if other.fixed { 0.8 } else { 3.2 } } else { ahead.gap > 24.0 + 4. * urge || slow > want * (0.74 + 0.12 * urge) || want - slow < 1.8 };
+        let patient = if standing { ahead.gap > 15.0 || v.waiting() < if other.fixed { 0.8 } else { 3.2 } } else { ahead.gap > 24.0 || slow > want * 0.74 || want - slow < 1.8 };
         if patient {
             return;
         }
@@ -1388,6 +1611,11 @@ impl Scene {
         warn(v, 6.0);
     }
 
+    /// Whether a lay-by belongs to a place that looks after its own visitors.
+    fn run(&self, road: usize, mid: usize) -> bool {
+        self.berths.iter().any(|b| b.road == road && (b.s - mid as f64 * ROAD_STEP).abs() < 40.0) && world::establishments_of(&self.land).iter().any(|e| e.road == road && e.sample == mid)
+    }
+
     /// Buses call at shelters, and anyone may fancy a cup of tea.
     fn stops_here(&self, v: &mut RoadUser, line: &RoadLine) -> bool {
         if v.leaves() {
@@ -1397,7 +1625,7 @@ impl Scene {
         for lay in &line.lays {
             let s = lay.mid as f64 * ROAD_STEP;
             let ahead = (s - v.along) * way;
-            if !(30.0..=62.0).contains(&ahead) || lay.side != v.dir {
+            if !(30.0..=62.0).contains(&ahead) || lay.side != v.dir || self.run(v.road, lay.mid) {
                 continue;
             }
             let bus = v.name == VehicleName::Bus;
@@ -1420,7 +1648,7 @@ impl Scene {
             if self.beings.iter().any(|o| o.road == v.road as i32 && (o.s - s).abs() < 12.0 && o.aside * way > paved - 0.6) {
                 continue;
             }
-            v.halt = Some(Halt { s, out: paved + v.kind.width / 2.0 + 0.15, seconds: 6.0 + hash2(v.index as i32, lay.seed, 954) * 9.0, arrived: false });
+            v.halt = Some(Halt { s, out: paved + v.kind.width / 2.0 + 0.15, seconds: 6.0 + hash2(v.index as i32, lay.seed, 954) * 9.0, arrived: false, visit: None });
             return true;
         }
         false
@@ -1430,6 +1658,9 @@ impl Scene {
     fn pull_in(&self, v: &mut RoadUser) -> f64 {
         let Some(mut halt) = v.halt else { return f64::INFINITY };
         let left = (halt.s - v.along) * v.way();
+        if halt.visit.is_some_and(|x| x.path.is_some()) {
+            return (2.8 * (left - yard::ENTRY).max(0.) + 25.).sqrt();
+        }
         if left < -14.0 {
             v.halt = None;
             return f64::INFINITY;
@@ -1443,7 +1674,7 @@ impl Scene {
             // Out again when nobody is coming from behind.
             let line = &self.land.roads[v.road];
             let (gap, speed) = self.behind(v, ROAD_SHAPES[line.kind[sample_at(line, v.along)] as usize].lanes[v.lane]);
-            if gap < 8.0 + speed * 2.5 {
+            if gap < (if halt.visit.is_some() && speed < 0.4 { 2.0 } else { 8.0 }) + speed.max(0.) * 2.5 {
                 return 0.0;
             }
             v.halt = None;
@@ -1465,14 +1696,20 @@ impl Scene {
             let left = (turn.a.s - v.along) * v.way();
             let nose = left - v.being.half_length - 0.8;
             let mut begun = false;
-            if nose <= 1.4 && (!turn.to.yields || ((self.tick + v.index as i32) % 8 == 0 && self.clear(v, &turn))) {
+            // Whoever is in the junction already gets out of it first.
+            let crossed = v.lively() && nose < 12.0 && self.crossed(v, &turn);
+            if crossed && v.speed() < 0.5 {
+                let wait = v.get(f::WAIT) + STEP_SECONDS;
+                v.set(f::WAIT, wait);
+            }
+            if nose <= 1.4 && !crossed && (!turn.to.yields || ((self.tick + v.index as i32) % 8 == 0 && self.clear(v, &turn))) {
                 self.begin(v);
                 begun = true;
             }
             let slow = turn.pace;
             // The start of a turn that has begun is where the nose is now.
             let roll = (slow * slow + 2.0 * 1.2 * left.max(0.0)).sqrt();
-            if !turn.to.yields || begun {
+            if !turn.to.yields && !crossed || begun {
                 return roll;
             }
             // It rolls up to the edge, and looks.
@@ -1487,17 +1724,36 @@ impl Scene {
             self.choose(v);
         }
         match v.chosen {
+            Chosen::End if v.lively() && left < 12.0 && v.speed() < 0.3 && (self.tick + v.index as i32) % 60 == 0 => {
+                // It came too late to turn off in good time, and does so now from where it stands.
+                self.choose(v);
+                0.0
+            }
             Chosen::End if left < 9.0 => 0.0,
             Chosen::End => (2.0 * 1.1 * (left - 8.5)).sqrt(),
             Chosen::Way(c) => {
                 if c.through && left <= 0.0 {
                     v.stretch = c.stretch;
                     v.chosen = Chosen::Nothing;
+                } else if c.through && v.lively() {
+                    // Where the next junction follows at once, and there is no way straight on, it slows down in good time.
+                    let next = &self.net().stretches()[c.stretch];
+                    let ways = self.crossings.from(c.stretch, c.way);
+                    if ((next.to - next.from) as f64) * ROAD_STEP < 60.0 && !ways.is_empty() && ways.iter().all(|w| !w.through) {
+                        let far = ways.iter().fold(f64::INFINITY, |least, w| least.min((w.leave - v.along) * v.way()));
+                        return (2.0 * 1.3 * far.max(0.0)).sqrt() + 1.0;
+                    }
                 }
                 f64::INFINITY
             }
             Chosen::Nothing => f64::INFINITY,
         }
+    }
+
+    /// Whether a stretch ends after a few metres, with no way on.
+    fn stub(&self, stretch: usize, way: Way) -> bool {
+        let s = &self.net().stretches()[stretch];
+        ((s.to - s.from) as f64) * ROAD_STEP < 80.0 && self.crossings.from(stretch, way).is_empty()
     }
 
     fn choose(&self, v: &mut RoadUser) {
@@ -1506,9 +1762,16 @@ impl Scene {
         let ways = self.crossings.from(v.stretch, v.dir);
         let name = nth(v.name);
         let kind_at = |road: usize, s: f64| roads[road].kind[sample_at(&roads[road], s)] as usize;
+        let late = v.chosen == Chosen::End;
+        // Metres in which it can still slow down for a corner.
+        let least = if v.lively() { (v.speed() * v.speed() / 6.0).min(26.0) } else { 26.0 };
         let weight = |c: &Crossing| {
             let kind = kind_at(stretches[c.stretch].road, c.join);
-            if MIX[kind][name] == 0.0 || (c.leave - v.along) * v.way() < if c.through { 0.0 } else { 26.0 } {
+            if MIX[kind][name] == 0.0 && !late || (c.leave - v.along) * v.way() < if late { -14.0 } else if c.through { 0.0 } else { least } {
+                return 0.0;
+            }
+            // Straight on there is nothing but the last few metres of the road.
+            if c.through && v.lively() && ways.len() > 1 && self.stub(c.stretch, c.way) {
                 return 0.0;
             }
             DENSITY[kind] * if c.through { 4.0 } else { 1.0 }
@@ -1575,6 +1838,37 @@ impl Scene {
         let from = net.spot(a.road, a.s, f64::from(a.way) * a.out);
         let to = net.spot(b.road, b.s, f64::from(b.way) * b.out);
         Curve::new(&from, a.way, &to, b.way)
+    }
+
+    /// Whether somebody who is on the way round a corner here comes across this one.
+    fn crossed(&self, v: &RoadUser, turn: &Turn) -> bool {
+        let mut curve = None;
+        self.beings.iter().any(|o| {
+            let Some((ex, ez)) = o.corner else { return false };
+            if v.is(o) || hypot(o.x - v.being.x, o.z - v.being.z) > 40.0 || (o.y - v.being.y).abs() > 4.0 {
+                return false;
+            }
+            // Somebody who is stuck in there may be waiting for this very one.
+            if v.waiting() > PATIENCE && hypot(o.vx, o.vz) < 0.3 {
+                return false;
+            }
+            let curve = curve.get_or_insert_with(|| self.curve(turn));
+            let end = curve.spot(curve.long);
+            // Those who go the same way are only followed.
+            if hypot(end.x - ex, end.z - ez) < 2.0 {
+                return false;
+            }
+            // From its tail to the end of its corner, taken as straight.
+            let (ax, az) = (o.x - o.hx * o.half_length, o.z - o.hz * o.half_length);
+            let (dx, dz) = (ex - ax, ez - az);
+            let long = (dx * dx + dz * dz).max(0.01);
+            let room = o.half_width + v.being.half_width + 0.35;
+            (0..=12).any(|k| {
+                let p = curve.spot(curve.long * f64::from(k) / 12.0);
+                let t = clamp(((p.x - ax) * dx + (p.z - az) * dz) / long, 0.0, 1.0);
+                hypot(p.x - ax - dx * t, p.z - az - dz * t) < room
+            })
+        })
     }
 
     /// Whether the way through a junction is free, and nobody is about to come through it.
@@ -1713,6 +2007,10 @@ impl Scene {
 
     /// Drives on after a collision, once it stands on the road and nobody is close.
     fn recover(&self, v: &mut RoadUser, near: &[Vec3], physics: &mut Physics) {
+        if v.parked() {
+            // Its driver is having tea.
+            return;
+        }
         let k = f::POSE;
         let (lx, ly, lz) = (v.get(k + 7), v.get(k + 8), v.get(k + 9));
         if (lx * lx + ly * ly + lz * lz).sqrt() > 0.4 && physics.body(v.body).is_enabled() {
@@ -1752,9 +2050,23 @@ impl Scene {
         v.passing = false;
         v.set(f::V, 0.0);
         v.set(f::DRIFT, askew);
-        (v.veer, v.push) = (0.0, 0.0);
+        (v.veer, v.push, v.shunt, v.reverse) = (0.0, 0.0, 0.0, 0.0);
         v.enter(physics, Mode::Return);
     }
+}
+
+/// Metres ahead at which the way from one place to another comes into the band that somebody drives in. Both are given as
+/// metres ahead of him and to his side.
+fn crossing((a, b): (f64, f64), (c, d): (f64, f64), half: f64) -> Option<f64> {
+    let mut least = f64::INFINITY;
+    for k in 0..=10 {
+        let t = f64::from(k) / 10.0;
+        let (ahead, side) = (a + (c - a) * t, b + (d - b) * t);
+        if ahead > 0.0 && side.abs() < half {
+            least = least.min(ahead);
+        }
+    }
+    least.is_finite().then_some(least)
 }
 
 /// Whether a road has a lane for each way.
@@ -1784,15 +2096,4 @@ fn warn(v: &mut RoadUser, patience: f64) {
 fn turning(line: &RoadLine, i: usize, a: i32, b: i32) -> f64 {
     let (p, q) = (i as i64 + i64::from(a.min(b)), i as i64 + i64::from(a.max(b)));
     (p.max(0)..=q.min(line.count as i64 - 1)).fold(0.0, |sum, k| sum + f64::from(line.bend[k as usize]) * ROAD_STEP)
-}
-
-#[test]
-fn hurried_drivers_are_rare_and_back_off_on_bad_surfaces() {
-    let count = |name| (0..1000).filter(|&i| Temper::choose(name, i as f64 / 1000.) == Temper::Impatient).count();
-    assert_eq!(count(VehicleName::Car), 40);
-    assert_eq!(count(VehicleName::Bus) + count(VehicleName::Lorry), 0);
-    let fast = Temper::Impatient;
-    assert!(fast.urgency(RoadKind::Highway, 1.) > Temper::Brisk.urgency(RoadKind::Highway, 1.));
-    assert_eq!(fast.urgency(RoadKind::Track, 1.), 0.);
-    assert_eq!(fast.urgency(RoadKind::Highway, 0.65), 0.);
 }

@@ -5,4 +5,5 @@ pub mod mesh;
 pub mod models;
 pub mod signs;
 pub mod town;
+pub mod tunnels;
 pub use mesh::{Mesh, Picture, Vertex};

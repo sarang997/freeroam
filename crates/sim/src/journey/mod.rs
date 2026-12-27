@@ -5,6 +5,7 @@
 pub mod crossings;
 pub mod drive;
 pub mod happenings;
+pub mod hospitality;
 pub mod road_traffic;
 pub mod roaming;
 pub mod robot;
@@ -15,6 +16,7 @@ pub mod weather;
 pub use crossings::*;
 pub use drive::*;
 pub use happenings::*;
+pub use hospitality::*;
 pub use road_traffic::*;
 pub use roaming::*;
 pub use robot::*;

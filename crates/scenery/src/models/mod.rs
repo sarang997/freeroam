@@ -9,6 +9,8 @@
 //! | `uv` | a place on the atlas ([`Props`]) or on the occlusion map ([`Truck::body`]), from the top left |
 //! | `colour` | sRGB, and in alpha how open the place is to the sky |
 //! | `material` | a [`Finish`] in four bytes |
+mod birds;
+pub mod people;
 mod finish;
 mod glb;
 mod openness;
@@ -16,7 +18,8 @@ mod props;
 mod truck;
 mod creatures;
 
-pub use creatures::{Creature, Creatures, Limb, CREATURE_NAMES};
+pub use birds::{bird_meshes, BirdLook, BIRDS, BIRD_LOOKS};
+pub use creatures::{Creature, Creatures, Limb, CREATURE_NAMES, LIMBS};
 pub use finish::{fine_normal, pack_fine_normal, Finish, Kind};
 pub use openness::{bake_openness, OPENNESS};
 pub use props::{Props, MODEL_NAMES, VEHICLE_NAMES, WHEEL_NAMES};

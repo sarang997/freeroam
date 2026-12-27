@@ -204,6 +204,15 @@ impl Panel {
             Digit0 => self.leave(|| stage.winter_ridge()),
             Digit9 => self.leave(|| stage.river()),
             F6 => self.leave(|| stage.bus_stop()),
+            F7 => self.leave(|| {
+                stage.bird_watch();
+            }),
+            F9 => self.leave(|| {
+                stage.next_dhaba();
+            }),
+            F8 => {
+                stage.drive.slide();
+            }
             KeyO | Home => self.leave(|| stage.overview()),
             _ => match PLACES.iter().position(|k| *k == key).and_then(|k| stage.spot(k)) {
                 Some(place) => self.leave(|| {
@@ -407,7 +416,7 @@ impl Panel {
                     ui.label(small("L headlamps    K high beam    /  hazard lamps    C camera    [  ]  time of day"));
                     return;
                 }
-                ui.label(small("WASD drive    Space handbrake    Z low range    R hold to recover    T horn    C camera    F fly"));
+                ui.label(small("WASD drive    Space handbrake    Z low range    R hold to recover    T horn    C camera    F fly    F7 birds    F8 rockfall    F9 dhabas"));
                 ui.label(small("E engine off    L headlamps    K high beam    <  >  indicators    /  hazard lamps"));
             });
         }
@@ -516,12 +525,16 @@ impl Panel {
                 }
                 ui.label(tag("LIGHT & AIR"));
                 ui.horizontal(|ui| {
-                    for (name, sky) in [("Clear", Sky::CLEAR), ("Valley", Sky::VALLEY), ("Mist", Sky::MIST), ("Winter", Sky::WINTER)] {
+                    for (name, sky) in [("Clear", Sky::CLEAR), ("Valley", Sky::VALLEY), ("Mist", Sky::MIST), ("Rain", Sky::RAIN), ("Winter", Sky::WINTER)] {
                         if button(ui, name, stage.sky == sky) {
                             stage.sky = sky;
+                            stage.showers.wave_off();
                         }
                     }
                 });
+                if stage.showers.here && button(ui, "A shower is passing    Stop it", false) {
+                    stage.showers.wave_off();
+                }
                 ui.horizontal(|ui| {
                     for (name, hour) in [("Dawn", 6.5), ("Noon", 12.), ("Dusk", 17.6), ("Night", 22.)] {
                         if button(ui, name, (stage.hour - hour).abs() < 0.025) {
@@ -533,10 +546,34 @@ impl Panel {
                 let sky = &mut stage.sky;
                 ui.add(e::Slider::new(&mut sky.haze, 0.0..=1.).text("Haze"));
                 ui.add(e::Slider::new(&mut sky.mist, 0.0..=1.).text("Valley fog"));
-                ui.add(e::Slider::new(&mut sky.clouds, 0.0..=1.).text("Clouds"));
-                ui.add(e::Slider::new(&mut sky.wind, 0.0..=1.).text("Wind"));
+                let mut chosen = ui.add(e::Slider::new(&mut sky.clouds, 0.0..=1.).text("Clouds")).changed();
+                chosen |= ui.add(e::Slider::new(&mut sky.wind, 0.0..=1.).text("Wind")).changed();
+                chosen |= ui.add(e::Slider::new(&mut sky.rain, 0.0..=1.).text("Rain or snow")).changed();
+                if chosen {
+                    stage.showers.wave_off();
+                }
                 ui.add(e::Slider::new(&mut sky.wet, 0.0..=1.).text("Wet ground"));
                 ui.add(e::Slider::new(&mut sky.snow, 1200.0..=6600.).text("Snow m"));
+                ui.checkbox(&mut stage.showers.pass, "Passing showers");
+                ui.separator();
+                ui.label(tag("LIFE"));
+                ui.checkbox(&mut stage.flocks.shown, "Birds");
+                ui.checkbox(&mut stage.life_shown, "Animals, people and rocks");
+                ui.horizontal(|ui| {
+                    if button(ui, "Nearest birds   F7", false) {
+                        self.leave(|| {
+                            stage.bird_watch();
+                        });
+                    }
+                    if button(ui, "Next dhaba   F9", false) {
+                        self.leave(|| {
+                            stage.next_dhaba();
+                        });
+                    }
+                    if button(ui, "Rockfall   F8", false) {
+                        stage.drive.slide();
+                    }
+                });
                 ui.separator();
                 ui.label(tag("PICTURE"));
                 let l = &mut self.choices.lighting;

@@ -25,6 +25,8 @@ pub struct Tour {
     pub burst: String,
     /// Frames for which the free camera rises before it flies on.
     pub climb: u32,
+    /// How hard it rains all the way.
+    pub rain: f32,
 }
 
 fn share(v: &mut [f32], part: f32) -> f32 {
@@ -40,6 +42,9 @@ pub fn run(tour: &Tour) -> anyhow::Result<()> {
     println!("ready after {:.1} s on {}", start.elapsed().as_secs_f32(), handle.name);
     if tour.empty {
         stage.drive.flow = None;
+    }
+    if tour.rain > 0. {
+        stage.sky = crate::stage::Sky { rain: tour.rain, ..crate::stage::Sky::RAIN };
     }
     stage.renderer.measure_every(1);
     let mut pilot = pilot(&stage, &tour.to, 14.).ok_or_else(|| anyhow::anyhow!("no road leads there"))?;
@@ -195,7 +200,7 @@ pub fn portraits(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
 }
 
 /// The same places at the same hours every time, to compare how they look. Nobody else is on the road.
-const LOOKS: [(&str, &str, f32); 20] = [
+const LOOKS: [(&str, &str, f32); 26] = [
     ("kullu_town", "Kullu", 10.),
     ("kullu_town_late", "Kullu", 16.6),
     ("manali_town", "Manali", 9.),
@@ -216,6 +221,12 @@ const LOOKS: [(&str, &str, f32); 20] = [
     ("ridges_2200", "^Rohtang La", 22.),
     ("air_kullu", "^Kullu", 10.),
     ("winter_sunrise", "*", 0.),
+    ("bridge_koksar", "=rohtang 1768 45", 11.0),
+    ("bridge_koksar_far", "=rohtang 1768 330", 11.0),
+    ("bridge_aut", "=trunk 12655 40", 11.0),
+    ("bridge_solan", "=shimla 2218 45", 11.0),
+    ("bridge_khab", "=kinnaur 6974 45", 11.0),
+    ("bridge_karcham", "=kinnaur 3914 40", 11.0),
 ];
 
 /// Takes each of `LOOKS`, or only those whose names contain one of the words in `only`. `^` looks from the air, and `*` is the winter preset.
@@ -232,6 +243,22 @@ pub fn looks(folder: &str, only: &str) -> anyhow::Result<()> {
         let bare = place.trim_start_matches('^');
         if place == "*" {
             stage.winter_ridge();
+        } else if let Some(spot) = place.strip_prefix('=') {
+            // A bridge from the side: its road, the sample in its middle, and how many metres away.
+            let mut parts = spot.split(' ');
+            let land = stage.drive.land.clone();
+            let id = parts.next().unwrap_or_default();
+            let (i, away) = (parts.next().unwrap_or_default().parse::<usize>()?, parts.next().unwrap_or_default().parse::<f64>()?);
+            let l = land.data.roads.iter().position(|r| r.id == id).ok_or_else(|| anyhow::anyhow!("there is no road called {id}"))?;
+            let r = &land.roads[l];
+            anyhow::ensure!(stage.set_off(r.x[i], r.z[i]), "no road at {spot}");
+            stage.drive.flow = None;
+            let (hx, hz) = (f64::from(r.hx[i]), f64::from(r.hz[i]));
+            // From the side where the ground is lower.
+            let eye = [1., -1.].map(|side| glam::DVec2::new(r.x[i] + hz * away * side - hx * away * 0.5, r.z[i] - hx * away * side - hz * away * 0.5));
+            let eye = if stage.ground_at(eye[0].x, eye[0].y) < stage.ground_at(eye[1].x, eye[1].y) { eye[0] } else { eye[1] };
+            let y = (r.y[i] + 6. + away * 0.12).max(stage.ground_at(eye.x, eye.y) + 5.);
+            stage.look_at(glam::DVec3::new(eye.x, y, eye.y), glam::DVec3::new(r.x[i], r.y[i] - 14., r.z[i]));
         } else {
             let (x, z) = crate::stage::place_of(&stage.drive.land, bare).ok_or_else(|| anyhow::anyhow!("there is no place called {bare}"))?;
             anyhow::ensure!(stage.set_off(x, z), "no road to {bare}");
@@ -422,6 +449,172 @@ pub fn lamps(folder: &str, only: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Views of what lives and happens beside the road: name, place, hour, how hard it rains, and what there is to see.
+const ALIVE: [(&str, &str, f32, f32, Sight); 20] = [
+    ("sheet_small", "Kullu", 10., 0., Sight::Sheet(0)),
+    ("sheet_large", "Kullu", 10., 0., Sight::Sheet(4)),
+    ("birds_kullu", "Kullu", 8., 0., Sight::Birds),
+    ("birds_jagatsukh", "Jagatsukh", 16.5, 0., Sight::Birds),
+    ("birds_kaza", "Kaza", 10., 0., Sight::Birds),
+    ("flock", "Naggar", 10., 0., Sight::Group(sim::GroupName::Flock)),
+    ("cattle", "Naggar", 10., 0., Sight::Group(sim::GroupName::Cattle)),
+    ("yaks", "Kaza", 10., 0., Sight::Group(sim::GroupName::Yaks)),
+    ("mules", "Marhi", 10., 0., Sight::Group(sim::GroupName::Mules)),
+    ("monkeys", "Naggar", 10., 0., Sight::Group(sim::GroupName::Monkeys)),
+    ("people", "Naggar", 10., 0., Sight::Group(sim::GroupName::People)),
+    ("rockfall", "Marhi", 10., 0., Sight::Rocks),
+    ("rain_day", "Naggar", 11., 0.7, Sight::Drive),
+    ("rain_storm", "Marhi", 15., 1., Sight::Drive),
+    ("rain_night", "Manali", 21., 0.7, Sight::Drive),
+    ("rain_flock", "Naggar", 11., 0.5, Sight::Group(sim::GroupName::Flock)),
+    ("dry_pass", "Rohtang La", 11., 0., Sight::Drive),
+    ("snowfall", "Rohtang La", 11., 0.7, Sight::Drive),
+    ("overtaking", "Kullu", 16.6, 0., Sight::Overtaking),
+    ("overtaking_hills", "Naggar", 11., 0., Sight::Overtaking),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Sight {
+    /// Four kinds of birds from this one on, in the air above and on the ground below.
+    Sheet(usize),
+    Birds,
+    Group(sim::GroupName),
+    Rocks,
+    Drive,
+    /// Somebody goes past somebody else.
+    Overtaking,
+}
+
+pub fn alive(folder: &str, only: &str) -> anyhow::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), "Marhi", "Manali", 10.)?;
+    let shot = Capture::new(&handle.device, [1440, 810]);
+    let mut input = Input::default();
+    input.press(winit::keyboard::KeyCode::Space, false);
+    for (name, place, hour, rain, sight) in ALIVE.into_iter().filter(|l| only.split(',').any(|o| l.0.contains(o))) {
+        stage.hour = hour;
+        stage.sky = if rain > 0. { crate::stage::Sky { rain, ..crate::stage::Sky::RAIN } } else { crate::stage::Sky::VALLEY };
+        stage.flocks.shown = true;
+        let (x, z) = crate::stage::place_of(&stage.drive.land, place).ok_or_else(|| anyhow::anyhow!("there is no place called {place}"))?;
+        anyhow::ensure!(stage.set_off(x, z), "no road to {place}");
+        let mut run = |stage: &mut Stage, frames: usize, drawn: usize| {
+            for k in 0..frames {
+                stage.advance(1. / 60., &mut input);
+                // The picture settles during the last ones.
+                if frames - k <= drawn {
+                    stage.draw(&shot.view, shot.size, 1. / 60.);
+                    handle.device.poll(wgpu::Maintain::Wait);
+                }
+            }
+        };
+        match sight {
+            Sight::Sheet(first) => {
+                let at = stage.drive.at();
+                let land = stage.drive.land.clone();
+                let floor = |x: f64, z: f64| land.height_at(x, z, &[]);
+                let wide = if first == 0 { 0.62 } else { 2.3 };
+                let z = at.z + 9.;
+                let mut birds = vec![];
+                for (k, kind) in sim::birds::BirdKind::ALL.into_iter().skip(first).take(4).enumerate() {
+                    let x = at.x + (k as f64 - 1.5) * wide;
+                    for (row, stands) in [(0, 1.), (1, 0.), (2, 0.)] {
+                        let at = glam::DVec3::new(x, floor(x, z) + [0., 0.75, 1.4][row] * wide, z);
+                        birds.push(sim::birds::Shown { kind, at, turn: glam::Quat::from_rotation_y(0.8), beat: [0., 1.4, 4.6][row], effort: 1. - stands, spread: 1. - stands, peck: if k == 1 { 1. - f32::from(stands < 1.) } else { 0. }, stands, flare: 0., there: 1., luck: 0.4 });
+                    }
+                }
+                let eye = glam::DVec3::new(at.x, floor(at.x, z) + wide * 1.3, z + wide * 3.7);
+                stage.pose_birds(&birds);
+                stage.look_at(eye, glam::DVec3::new(at.x, floor(at.x, z) + wide * 0.75, z));
+                run(&mut stage, 40, 40);
+            }
+            Sight::Birds => {
+                run(&mut stage, 300, 60);
+                anyhow::ensure!(stage.bird_watch(), "no birds near {place}");
+                run(&mut stage, 45, 45);
+            }
+            Sight::Group(group) => {
+                let at = stage.drive.at();
+                let land = stage.drive.land.clone();
+                let on = world::RoadNet::new(&land).nearest(at.x, at.z, 14., Some(at.y)).ok_or_else(|| anyhow::anyhow!("the truck is not on a road"))?;
+                let line = &land.roads[on.road];
+                let i = ((on.s / world::ROAD_STEP) as usize).min(line.count - 1);
+                let nose = stage.drive.turn() * glam::Vec3::Z;
+                let way = if nose.x * line.hx[i] + nose.z * line.hz[i] < 0. { -1 } else { 1 };
+                let drive = &mut stage.drive;
+                let placed = drive.wayside.as_mut().and_then(|w| [24., 34., 46., 60.].into_iter().find_map(|far| w.wayfarers.place(&drive.sim, group, on.road, on.s + f64::from(way) * far, way, None)));
+                anyhow::ensure!(placed.is_some(), "no room for {name}");
+                run(&mut stage, 200, 60);
+                shot.save(&handle, &Path::new(folder).join(format!("{name}_cab.png")))?;
+                // From close by, on the side of the truck.
+                let side = stage.drive.wayside.as_ref().expect("walkers were just placed");
+                let spots: Vec<_> = side.wayfarers.companies[placed.unwrap_or(0)].members.iter().map(|&m| stage.drive.to_world(side.wayfarers.walkers[m].at)).collect();
+                let middle = spots.iter().sum::<glam::DVec3>() / spots.len() as f64;
+                let nearest = spots.iter().copied().min_by(|a, b| a.distance(at).total_cmp(&b.distance(at))).unwrap_or(middle);
+                let mut eye = nearest + (at - middle).with_y(0.).normalize() * 5.5;
+                eye.y = stage.ground_at(eye.x, eye.z) + 1.7;
+                stage.look_at(eye, nearest + glam::DVec3::Y * 0.6);
+                run(&mut stage, 50, 50);
+            }
+            Sight::Rocks => {
+                // The next steep stretch on from there.
+                let at = stage.drive.at();
+                let land = stage.drive.land.clone();
+                let on = world::RoadNet::new(&land).nearest(at.x, at.z, 14., Some(at.y)).ok_or_else(|| anyhow::anyhow!("the truck is not on a road"))?;
+                let line = &land.roads[on.road];
+                let steep = (0..line.count).step_by(60).any(|i| stage.set_off(line.x[i], line.z[i]) && stage.drive.slide());
+                anyhow::ensure!(steep, "no steep hill near {place}");
+                // From the valley side and a little higher, as it comes down and once it lies there.
+                let slide = stage.drive.wayside.as_ref().and_then(|w| w.rockfall.slide).expect("it has just begun");
+                let line = &stage.drive.land.roads[slide.road];
+                let i = slide.sample;
+                let at = glam::DVec3::new(line.x[i], line.y[i], line.z[i]);
+                let eye = at + glam::DVec3::new(slide.dx, 0., slide.dz) * 15. + glam::DVec3::new(-slide.dz, 0., slide.dx) * 9. + glam::DVec3::Y * 9.;
+                stage.look_at(eye, at + glam::DVec3::Y * 4.);
+                for (part, frames) in [("start", 75), ("falling", 90), ("landing", 90)] {
+                    run(&mut stage, frames, 60);
+                    shot.save(&handle, &Path::new(folder).join(format!("{name}_{part}.png")))?;
+                }
+                run(&mut stage, 400, 60);
+            }
+            Sight::Drive => run(&mut stage, 420, 180),
+            Sight::Overtaking => {
+                // From behind and above, and the camera stays where it is.
+                let mut seen = None;
+                for _ in 0..60 * 180 {
+                    run(&mut stage, 1, 0);
+                    let Some(flow) = &stage.drive.flow else { break };
+                    let at = stage.drive.at();
+                    seen = flow.vehicles.iter().position(|v| {
+                        let slow = |o: &sim::RoadUser| o.here && o.road == v.road && o.dir == v.dir && !o.passing && (3.0..14.0).contains(&((o.along - v.along) * f64::from(v.dir)));
+                        v.here && v.passing && v.out < 0.6 && v.speed() > 5. && stage.drive.to_world(v.position).distance(at) < 260. && flow.vehicles.iter().any(slow)
+                    });
+                    if seen.is_some() {
+                        break;
+                    }
+                }
+                let k = seen.ok_or_else(|| anyhow::anyhow!("nobody overtook near {place}"))?;
+                let v = &stage.drive.flow.as_ref().expect("somebody was just seen").vehicles[k];
+                let (at, q, nature) = (stage.drive.to_world(v.position), v.rotation, v.nature.name);
+                let nose = glam::DVec3::new(f64::from(2. * (q.x * q.z + q.w * q.y)), 0., f64::from(1. - 2. * (q.x * q.x + q.y * q.y))).normalize();
+                let mut eye = at - nose * 15.;
+                eye.y = stage.ground_at(eye.x, eye.z).max(at.y - 1.) + 4.5;
+                stage.look_at(eye, at + nose * 9.);
+                for (part, frames) in [("a", 24), ("b", 45), ("c", 45)] {
+                    run(&mut stage, frames, 24);
+                    shot.save(&handle, &Path::new(folder).join(format!("{name}_{part}.png")))?;
+                }
+                println!("a {nature} driver overtakes");
+            }
+        }
+        let ([birds, flying], [walkers, seen]) = stage.living();
+        println!("{name}: {birds} birds, {flying} in the picture; {walkers} walkers, {seen} in the picture");
+        shot.save(&handle, &Path::new(folder).join(format!("{name}.png")))?;
+    }
+    Ok(())
+}
+
 /// Presses the buttons of the panels by name, checks what they do, and takes a picture after each.
 pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
     use crate::overlay::Overlay;
@@ -548,5 +741,293 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
     }
     println!("setting off somewhere else took {slowest:.0} ms at most");
     println!("panels cost p50 {:.2}  p99 {:.2} ms of processor", share(&mut spent, 0.5), share(&mut spent, 0.99));
+    Ok(())
+}
+
+/// Views of a roadside place: its name, where the camera stands and where it looks (`u`, height and `v` of the layout).
+const INN_VIEWS: [(&str, [f64; 3], [f64; 3]); 3] = [("road", [-17., 2.6, 11.5], [0., 1.4, -1.]), ("near", [-6.5, 1.75, 6.4], [1., 1.2, -1.5]), ("table", [5.6, 1.7, 5.2], [-1.6, 0.9, 0.])];
+
+/// Pictures of the roadside places by day and by night, after life there has gone on for a while.
+pub fn dhabas(folder: &str, only: &str, hours: &[f32], minutes: f32) -> anyhow::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), "Kullu", "Manali", 10.)?;
+    let shot = Capture::new(&handle.device, [1600, 900]);
+    let mut input = Input::default();
+    input.press(winit::keyboard::KeyCode::Space, false);
+    let land = stage.drive.land.clone();
+    for e in world::establishments_of(&land) {
+        let short = format!("{:?}", e.kind).to_lowercase();
+        if !only.split(',').any(|o| short.contains(o)) {
+            continue;
+        }
+        for &hour in hours {
+            stage.hour = hour;
+            anyhow::ensure!(stage.call_at(e), "no road to {}", e.name);
+            let place = |[u, up, v]: [f64; 3]| {
+                let p = e.world(u, up + e.stand(u, v), v);
+                glam::DVec3::new(p.x, p.y, p.z)
+            };
+            let mut views: Vec<_> = INN_VIEWS.to_vec();
+            if e.spaces.iter().any(|p| matches!(p.layout, world::ParkingLayout::Row {..})) {
+                views.push(("forecourt", [-46., 6.7, 12.], [-24., 1.1, -1.]));
+                views.push(("site", [6., 32., 38.], [0., 0., 1.]));
+            }
+            if e.kind == world::EstablishmentKind::ChaiStall {
+                // The road comes close to it.
+                views[0].1 = [-17., 2.4, 1.6];
+                views[1].1 = [-5.6, 1.65, 3.9];
+            }
+            if let Some(d) = e.deck {
+                views.push(("deck", [d.gate + 1.5, 1.75, d.v[0] - 1.2], [-3.5, 0.8, d.v[1] - 1.5]));
+                views.push(("river", [11., 1.2, d.v[1] + 5.], [-1., 0.6, d.v[1] - 3.]));
+            }
+            for _ in 0..(minutes * 3600.) as usize {
+                stage.advance(1. / 60., &mut input);
+            }
+            let mut shots: Vec<_> = views.into_iter().map(|(name, eye, target)| (name.to_owned(), place(eye), place(target))).collect();
+            // And a few of those who are there, from as close as somebody at the next table.
+            if let Some(side) = &stage.drive.wayside {
+                let near = |p: &sim::Somebody| (p.at.x - e.x).hypot(p.at.z - e.z);
+                let mut there: Vec<_> = side.hospitality.people.iter().filter(|p| p.here && near(p) < 30.).collect();
+                there.sort_by(|a, b| near(a).total_cmp(&near(b)));
+                shots.extend(there.iter().step_by((there.len() / 4).max(1)).take(4).enumerate().map(|(k, p)| {
+                    let at = glam::DVec3::new(p.at.x, p.at.y + if p.seated > 0.5 { 1. } else { 1.25 }, p.at.z);
+                    let turn = p.yaw + 0.5;
+                    (format!("who{k}"), at + glam::DVec3::new(turn.sin() * 2.1, 0.35, turn.cos() * 2.1), at)
+                }));
+            }
+            for (k, (name, eye, target)) in shots.into_iter().enumerate() {
+                stage.look_at(eye, target);
+                for _ in 0..if k == 0 { 420 } else if name.starts_with("who") { 3 } else { 45 } {
+                    stage.advance(1. / 60., &mut input);
+                    stage.draw(&shot.view, shot.size, 1. / 60.);
+                    handle.device.poll(wgpu::Maintain::Wait);
+                }
+                shot.save(&handle, &Path::new(folder).join(format!("{short}_{hour:04.1}_{name}.png")))?;
+            }
+            println!("{} at {hour}: {:?}", e.name, stage.vehicles());
+        }
+    }
+    Ok(())
+}
+
+/// One visit from the moment a vehicle turns toward a place until it is gone, in a picture every few seconds.
+pub fn visit(folder: &str, only: &str, hour: f32) -> anyhow::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), "Kullu", "Manali", 10.)?;
+    let shot = Capture::new(&handle.device, [1280, 720]);
+    let mut input = Input::default();
+    input.press(winit::keyboard::KeyCode::Space, false);
+    stage.hour = hour;
+    anyhow::ensure!(stage.dhaba(only), "there is no dhaba called {only}");
+    let land = stage.drive.land.clone();
+    let at = stage.drive.at();
+    let e = world::establishments_of(&land).iter().min_by(|a, b| (a.x - at.x).hypot(a.z - at.z).total_cmp(&(b.x - at.x).hypot(b.z - at.z))).unwrap();
+    let place = |[u, up, v]: [f64; 3]| {
+        let p = e.world(u, up + e.stand(u, v), v);
+        glam::DVec3::new(p.x, p.y, p.z)
+    };
+    // Whoever is on the way to a space when nobody has pulled in yet.
+    let coming = |stage: &Stage| {
+        let flow = stage.drive.flow.as_ref()?;
+        flow.vehicles.iter().zip(stage.cars()).position(|(v, car)| v.here && v.berth().is_some() && !v.parked() && (car.at.x - e.x).hypot(car.at.z - e.z) < 75.)
+    };
+    let mut waited = 0;
+    let who = loop {
+        if let Some(k) = coming(&stage) {
+            break k;
+        }
+        waited += 1;
+        anyhow::ensure!(waited < 20 * 3600, "nobody came for twenty minutes");
+        stage.advance(1. / 60., &mut input);
+        stage.look_at(place([-3., 3.2, 17.]), place([3., 1., 2.]));
+        if waited % 12 == 0 {
+            stage.draw(&shot.view, shot.size, 0.1);
+            handle.device.poll(wgpu::Maintain::Wait);
+        }
+    };
+    println!("{} s until vehicle {who} comes to {}", waited / 60, e.name);
+    let (mut n, mut parked, mut after) = (0, 0, 0);
+    for tick in 0..14 * 3600 {
+        stage.advance(1. / 60., &mut input);
+        let car = stage.cars()[who];
+        let flow = stage.drive.flow.as_ref().unwrap();
+        let v = &flow.vehicles[who];
+        let still = v.silent();
+        parked += i32::from(still);
+        // Closer pictures while something goes on, and few while they sit and eat.
+        let every = if still && parked > 40 * 60 { 40 * 60 } else { 180 };
+        if v.berth().is_none() {
+            after += 1;
+        }
+        if tick % 3 == 0 || tick % every == 0 {
+            // From the road side, a little behind it.
+            let ahead = car.turn * glam::Vec3::Z;
+            let from = car.at + (ahead * -9. + glam::Vec3::new(-ahead.z, 0., ahead.x) * 5.5 + glam::Vec3::Y * 2.6).as_dvec3();
+            stage.look_at(from, car.at + glam::DVec3::Y * 0.9);
+            stage.draw(&shot.view, shot.size, 0.05);
+            handle.device.poll(wgpu::Maintain::Wait);
+        }
+        if tick % every == 0 {
+            shot.save(&handle, &Path::new(folder).join(format!("{n:02}.png")))?;
+            println!("{n:02}: {:.0} s, {:.1} m/s, signals {:?}, {}", tick as f32 / 60., car.speed, car.signal, if still { "engine off" } else { "engine on" });
+            n += 1;
+        }
+        if after > 6 * 60 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// What the life at each place costs, with everybody there and without them by turns, in the same view.
+pub fn dhaba_times(only: &str, yard: bool) -> anyhow::Result<()> {
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), "Kullu", "Manali", 10.)?;
+    stage.renderer.measure_every(1);
+    let shot = Capture::new(&handle.device, [1920, 1080]);
+    let mut input = Input::default();
+    input.press(winit::keyboard::KeyCode::Space, false);
+    let land = stage.drive.land.clone();
+    println!("graphics and processor, middle of 200 pictures each at 1080p: without anybody, with everybody, the difference");
+    for e in world::establishments_of(&land) {
+        let short = format!("{:?}", e.kind).to_lowercase();
+        if !only.split(',').any(|o| short.contains(o)) {
+            continue;
+        }
+        for hour in [13., 19.3] {
+            stage.hour = hour;
+            anyhow::ensure!(stage.call_at(e), "no road to {}", e.name);
+            let place = |[u, up, v]: [f64; 3]| {
+                let p = e.world(u, up + e.stand(u, v), v);
+                glam::DVec3::new(p.x, p.y, p.z)
+            };
+            if yard {
+                stage.look_at(place([6., 32., 38.]), place([0., 0., 1.]));
+            } else {
+                stage.look_at(place([-7.5, 1.9, 7.]), place([1., 1.2, -0.5]));
+            }
+            let mut spent: [[Vec<f32>; 2]; 2] = Default::default();
+            for frame in 0..500 + 90 {
+                // Blocks of 50 pictures. The first few of each still show what was asked before.
+                let with = frame / 50 % 2;
+                stage.guests_shown = with == 1;
+                stage.advance(1. / 60., &mut input);
+                let begun = std::time::Instant::now();
+                stage.draw(&shot.view, shot.size, 1. / 60.);
+                let own = begun.elapsed().as_secs_f32() * 1000.;
+                handle.device.poll(wgpu::Maintain::Wait);
+                if frame >= 100 && frame % 50 > 8 {
+                    if let Some(t) = stage.renderer.times() {
+                        spent[with][0].push(t.total);
+                    }
+                    spent[with][1].push(own);
+                }
+            }
+            stage.guests_shown = true;
+            let people = stage.drive.wayside.as_ref().map_or(0, |w| w.hospitality.people.iter().filter(|p| p.here && (p.at.x - e.x).hypot(p.at.z - e.z) < 60.).count());
+            let [off, on] = spent.map(|s| s.map(|mut v| share(&mut v, 0.5)));
+            println!("{:11} {hour:4.1} h {people:2} people   graphics {:5.2} {:5.2} {:+.2} ms   processor {:4.2} {:4.2} {:+.2} ms", short, off[0], on[0], on[0] - off[0], off[1], on[1], on[1] - off[1]);
+        }
+    }
+    Ok(())
+}
+
+/// Every tunnel: its mouths from the road, from above and from inside, and the truck deep within. `only` picks tunnels by
+/// number. With `time` each view is measured with its tunnel and without.
+pub fn tunnels(folder: &str, only: &str, hour: f32, time: bool) -> anyhow::Result<()> {
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), "Kullu", "Manali", hour)?;
+    stage.renderer.measure_every(1);
+    let shot = Capture::new(&handle.device, if time { [1920, 1080] } else { [1280, 720] });
+    let mut input = Input::default();
+    let list = render::bores::tunnels(&stage.drive.land.clone());
+    for (k, t) in list.iter().enumerate().filter(|(k, _)| only.is_empty() || only.split(',').any(|o| o.parse() == Ok(*k))) {
+        for (e, m) in t.mouths.iter().enumerate() {
+            let (at, out) = (glam::DVec3::new(m.x, m.y, m.z), glam::DVec3::new(m.hx, 0., m.hz));
+            let left = glam::DVec3::new(m.hz, 0., -m.hx);
+            let up = glam::DVec3::Y;
+            anyhow::ensure!(stage.set_off(m.x + m.hx * 30., m.z + m.hz * 30.), "no road to tunnel {k}");
+            let middle = glam::DVec3::from(t.line[t.line.len() / 2]);
+            let views = [
+                ("road", at + out * 38. + left * 2. + up * 2.4, at + up * 3.),
+                ("above", at + out * 30. - left * 34. + up * 34., at - out * 4.),
+                ("inside", at - out * 26. + left * 2. + up * 2.2, at + out * 30. + up * 2.),
+                ("deep", middle + left * 2. + up * 2.2, at + up * 2.2),
+            ];
+            for (name, eye, target) in views.into_iter().take(if e == 0 { 4 } else { 3 }) {
+                stage.look_at(eye, target);
+                let mut row = format!("tunnel {k}{} {name:7}", ["a", "b"][e]);
+                for shown in if time { &[false, true][..] } else { &[true][..] } {
+                    stage.tunnels_shown = *shown;
+                    let mut totals = vec![];
+                    for frame in 0..if time { 150 } else { 70 } {
+                        stage.advance(1. / 60., &mut input);
+                        stage.draw(&shot.view, shot.size, 1. / 60.);
+                        handle.device.poll(wgpu::Maintain::Wait);
+                        totals.extend(stage.renderer.times().filter(|_| frame > 50).map(|t| t.total));
+                    }
+                    row += &format!("  {} {:.2} ms", if *shown { "open" } else { "shut" }, share(&mut totals, 0.5));
+                }
+                if time {
+                    println!("{row}");
+                } else {
+                    shot.save(&handle, &Path::new(folder).join(format!("{k}{}_{name}.png", ["a", "b"][e])))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Drives the truck through every tunnel, as a player sees it, and measures.
+pub fn through(folder: &str, only: &str, hour: f32) -> anyhow::Result<()> {
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), "Kullu", "Manali", hour)?;
+    stage.renderer.measure_every(1);
+    let shot = Capture::new(&handle.device, [1920, 1080]);
+    let list = render::bores::tunnels(&stage.drive.land.clone());
+    for (k, t) in list.iter().enumerate().filter(|(k, _)| only.is_empty() || only.split(',').any(|o| o.parse() == Ok(*k))) {
+        let [a, b] = t.mouths;
+        let [from, to] = [a, b].map(|m| (m.x + m.hx * 50., m.z + m.hz * 50.));
+        anyhow::ensure!(stage.set_off_facing(from.0, from.1, 1), "no road to tunnel {k}");
+        // Nobody else is in the way, so that each drive takes as long.
+        stage.drive.flow = None;
+        let mut pilot = crate::drive::Pilot::new(&stage.drive.land.clone(), from, to, 22.).ok_or_else(|| anyhow::anyhow!("no way through tunnel {k}"))?;
+        let (mut open, mut under, mut taken, mut low) = (vec![], vec![], 0, f64::INFINITY);
+        let mut tick = 0;
+        while pilot.left() > 12. && tick < 5400 {
+            tick += 1;
+            stage.follow_road(&mut pilot);
+            let at = stage.drive.at();
+            anyhow::ensure!(tick < 300 || stage.drive.speed() > 1., "the truck got stuck in tunnel {k}, {:.0} m before its end", pilot.left());
+            let inside = stage.drive.weather.sheltered;
+            let road = t.line.iter().min_by(|p, q| (p[0] - at.x).hypot(p[2] - at.z).total_cmp(&(q[0] - at.x).hypot(q[2] - at.z))).map_or(0., |p| p[1]);
+            if inside {
+                low = low.min((at.y - road).min(3. - (at.y - road)));
+            }
+            stage.draw(&shot.view, shot.size, 1. / 60.);
+            handle.device.poll(wgpu::Maintain::Wait);
+            if let Some(times) = stage.renderer.times().filter(|_| tick > 60) {
+                if times.total > 30. {
+                    println!("  slow: {:.0} ms at {:.1} s, {:?}", times.total, tick as f32 / 60., times.passes.map(|p| p.round()));
+                }
+                if inside { under.push(times.total) } else { open.push(times.total) }
+            }
+            if !folder.is_empty() && tick % 75 == 0 && taken < 8 {
+                shot.save(&handle, &Path::new(folder).join(format!("{k}_{taken}.png")))?;
+                taken += 1;
+            }
+        }
+        anyhow::ensure!(low > 0., "the truck left the road in tunnel {k}");
+        println!("tunnel {k}: {:.0} m, through in {:.0} s, graphics outside {:.2} ms, inside {:.2} ms, most {:.2} ms", a.long, tick as f32 / 60., share(&mut open, 0.5), share(&mut under, 0.5), share(&mut open, 1.).max(share(&mut under, 1.)));
+    }
     Ok(())
 }

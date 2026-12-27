@@ -17,6 +17,15 @@ use crate::world::SimWorld;
 const MOUTH: f64 = 150.0;
 /// Ticks between looks at the sky.
 const GLANCE: u32 = 6;
+/// Whether a truck is on the road through a tunnel, inside or shortly before it, and needs it to be open.
+pub fn leads_into(land: &Land, t: &OpenTunnel, x: f64, y: f64, z: f64) -> bool {
+    let line = &land.roads[t.road];
+    (t.from.saturating_sub(36)..=(t.to + 36).min(line.count - 1)).step_by(2).any(|i| {
+        let reach = if i < t.from || i > t.to { 14.0 } else { MOUTH / 3.0 };
+        (line.x[i] - x).abs() < reach && (line.z[i] - z).abs() < reach && (line.y[i] - y).abs() < 5.0
+    })
+}
+
 /// The name of the player's truck in the physics world.
 const TRUCK: &str = "0";
 
@@ -169,13 +178,7 @@ impl Journey {
         let (x, y, z) = self.whereabouts();
         let land = &self.land;
         self.near.clear();
-        self.near.extend(self.tunnels.iter().filter(|t| {
-            let line = &land.roads[t.road];
-            (t.from.saturating_sub(36)..=(t.to + 36).min(line.count - 1)).step_by(2).any(|i| {
-                let reach = if i < t.from || i > t.to { 14.0 } else { MOUTH / 3.0 };
-                (line.x[i] - x).abs() < reach && (line.z[i] - z).abs() < reach && (line.y[i] - y).abs() < 5.0
-            })
-        }));
+        self.near.extend(self.tunnels.iter().filter(|t| leads_into(land, t, x, y, z)));
         self.roaming.set_open(&mut self.sim, &self.near, false);
         let on = if self.near.is_empty() { None } else { RoadNet::new(land).nearest(x, z, 12.0, Some(y)) };
         self.weather.sheltered = on.is_some_and(|on| land.roads[on.road].built[js_round(on.s / ROAD_STEP) as usize] == Built::Tunnel);

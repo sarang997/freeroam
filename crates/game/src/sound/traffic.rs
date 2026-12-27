@@ -110,6 +110,12 @@ impl Traffic {
         self.turn += 1;
         // Somebody new in the same seat is another vehicle, somewhere else.
         for (d, car) in self.drivers.iter_mut().zip(cars) {
+            if car.silent {
+                // The driver has turned the key.
+                if let Some(voice) = d.voice.take() {
+                    voice.stop(desk);
+                }
+            }
             if d.jumps != Some(car.jumps) || !car.here {
                 if let Some(voice) = d.voice.take() {
                     voice.stop(desk);
@@ -208,7 +214,7 @@ impl Traffic {
     /// Gives the voices to whoever is loudest here. Those already heard keep theirs in a close contest.
     fn assign(&mut self, desk: &mut Desk, scene: &Scene) {
         self.order.clear();
-        self.order.extend(scene.cars.iter().enumerate().filter(|(_, c)| c.here).map(|(i, car)| {
+        self.order.extend(scene.cars.iter().enumerate().filter(|(_, c)| c.here && !c.silent).map(|(i, car)| {
             let far = car.at.distance(scene.eye) as f32;
             (far / KINDS[car.name].loud.sqrt() * if self.drivers[i].voice.is_some() { 0.85 } else { 1. }, far, i)
         }));

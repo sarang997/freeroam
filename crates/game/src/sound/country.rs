@@ -1,4 +1,5 @@
 //! What can be heard of the country around: wind, rivers, insects, birds, towns and temples.
+use super::happen::voice;
 use super::{clamp01, shelter, Scene};
 use audio::bank::{Name, SoundId};
 use audio::mixer::{Bus, Desk, Held, Hit, Spot, Strip, SIDES};
@@ -42,7 +43,7 @@ impl Bed {
 
 /// A loop with a place, which slides to wherever it is wanted next.
 #[derive(Default)]
-struct Source {
+pub(super) struct Source {
     at: DVec3,
     gain: f32,
     spot: Option<Spot>,
@@ -51,13 +52,18 @@ struct Source {
 
 impl Source {
     /// Slides to where it is wanted, or goes there at once if that is far off.
-    fn place(&mut self, at: DVec3, gain: f32) {
+    pub(super) fn place(&mut self, at: DVec3, gain: f32) {
         let far = self.at.distance(at) > 70. || self.gain == 0.;
         self.at = self.at.lerp(at, if far { 1. } else { 0.45 });
         self.gain = gain;
     }
 
-    fn follow(&mut self, desk: &mut Desk, name: Name, near: f32, share: f32) {
+    /// Fades from where it is.
+    pub(super) fn quiet(&mut self) {
+        self.gain = 0.;
+    }
+
+    pub(super) fn follow(&mut self, desk: &mut Desk, name: Name, near: f32, share: f32) {
         let gain = self.gain * share;
         if gain > 0.004 {
             if self.spot.is_none() {
@@ -127,6 +133,10 @@ pub struct Country {
     wind: [Bed; 2],
     gale: [Bed; 2],
     night: Bed,
+    /// Rain in both ears, on the roof of the truck, and under the tyres.
+    rain: [Bed; 2],
+    roof: Bed,
+    hiss: Bed,
     crickets: Bed,
     day: Bed,
     town: Bed,
@@ -177,7 +187,17 @@ impl Country {
         }
 
         // Insects need warmth. At night they are everywhere but in the high desert.
-        let warm = smooth(9., 18., warmth) * (1. - smooth(0.5, 0.9, scene.wind)) * here.low;
+        let rain = scene.rain * (1. - inside);
+        for (i, side) in SIDES.into_iter().enumerate() {
+            let k = i as f32;
+            self.rain[i].set(desk, Name::RainGround, side, if rain > 0.01 { 0.04 + 0.32 * rain.powf(0.8) } else { 0. }, 0.94 + 0.1 * rain + k * 0.015);
+        }
+        let pace = scene.drive.speed().abs();
+        self.roof.set(desk, Name::RainRoof, SIDES[0], if scene.flying || rain < 0.02 { 0. } else { 0.03 + 0.2 * rain }, 0.95 + 0.1 * rain);
+        // Tyres tear water off a wet road, the faster the louder.
+        self.hiss.set(desk, Name::WetRoad, SIDES[1], if scene.flying || scene.wet < 0.05 { 0. } else { 0.32 * scene.wet * smooth(1., 18., pace) * (1. - inside) }, 0.8 + 0.014 * pace);
+        // Insects stop for rain.
+        let warm = (1. - smooth(0.05, 0.4, scene.rain)) * smooth(9., 18., warmth) * (1. - smooth(0.5, 0.9, scene.wind)) * here.low;
         let [side, other] = SIDES;
         self.night.set(desk, Name::NightInsects, side, 0.34 * night * warm * (1. - here.plains * 0.75) * (0.45 + 0.55 * here.forest) * (1. - here.settled * 0.5), 1.);
         self.crickets.set(desk, Name::FieldCrickets, other, 0.22 * night.max(0.5 * during(hour, 17.8, 21., 1.)) * warm * here.plains * (0.35 + 0.65 * here.fields) * (1. - here.settled * 0.7), 1.);
@@ -246,6 +266,10 @@ impl Country {
                 (self.temple, self.monastery) = (None, None);
                 let (mut temple, mut monastery, mut hearth, mut kitchen) = (SITE_REACH, SITE_REACH, 75., None);
                 for site in sites_of(land).within(eye.x - SITE_REACH, eye.z - SITE_REACH, eye.x + SITE_REACH, eye.z + SITE_REACH) {
+                    if world::establishment_at(land, site).is_some() {
+                        // Those that are alive make their own noise.
+                        continue;
+                    }
                     let at = DVec3::new(site.x, site.y, site.z);
                     let (d, least, place) = match site.kind {
                         SiteKind::Monastery => (at.distance(eye), &mut monastery, &mut self.monastery),
@@ -315,7 +339,7 @@ impl Country {
         };
         let d = &mut self.due;
         // Birds sing most at dawn, and hardly at all on a frozen pass.
-        let lively = ((1. - night) * (0.55 + 0.45 * dawn) * smooth(-6., 6., warmth) + night * 0.16 * warm).max(0.05).powf(0.8) * (1. + 0.7 * scene.drive.cabin.calm);
+        let lively = ((1. - night) * (0.55 + 0.45 * dawn) * smooth(-6., 6., warmth) + night * 0.16 * warm).max(0.05).powf(0.8) * (1. + 0.7 * scene.drive.cabin.calm) * (1. - 0.8 * scene.rain);
         if due(&mut d.bird, desk, 2.4 / lively, 8.5 / lively) {
             bird(desk, scene, &here, night > 0.6);
         }
@@ -356,7 +380,13 @@ impl Country {
 /// Which birds there are depends on the country: woods, plains or the high desert.
 fn bird(desk: &mut Desk, scene: &Scene, here: &Here, night: bool) {
     let roll = desk.luck();
-    let mut sing = |name, reach, lift, near, gain| around(desk, scene, name, reach, lift, near, gain);
+    let mut sing = |name, reach, lift, near, gain| {
+        // Those that are really there speak for themselves.
+        let seen = scene.birds.is_some_and(|b| b.flocks.iter().any(|f| voice(f.kind).is_some_and(|v| v.0 == name && name != Name::Chirps)));
+        if !seen {
+            around(desk, scene, name, reach, lift, near, gain);
+        }
+    };
     if night {
         if here.forest > 0.25 && here.real < 3300. {
             sing(Name::Owl, [40., 140.], 9., 20., 0.3);
