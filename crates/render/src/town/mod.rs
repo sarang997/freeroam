@@ -75,6 +75,8 @@ struct Place {
 pub struct TownLayer {
     /// Lamps that hang outside, for whoever knows which are lit.
     pub lamps: Vec<Lamp>,
+    /// Around where tiles are kept, if that is not the eye.
+    pub anchor: Option<DVec3>,
     land: Arc<Land>,
     skins: w::BindGroup,
     tables: w::BindGroup,
@@ -231,6 +233,7 @@ impl TownLayer {
             unit_cut: units(Kind::Cutout, Some("fence"), back),
             shade_unit: units(Kind::Shadow, None, back),
             land,
+            anchor: None,
             skins,
             tables,
             houses,
@@ -373,9 +376,10 @@ impl Layer for TownLayer {
             }
         }
         let eye = view.camera.eye;
-        self.forget(eye);
+        let middle = self.anchor.unwrap_or(eye);
+        self.forget(middle);
         if self.busy.len() < BUSY {
-            for (ring, key) in self.missing(eye).into_iter().take(BUSY - self.busy.len()) {
+            for (ring, key) in self.missing(middle).into_iter().take(BUSY - self.busy.len()) {
                 self.busy.push((ring, key));
                 let (land, outbox) = (self.land.clone(), self.outbox.clone());
                 self.threads.spawn(move || {

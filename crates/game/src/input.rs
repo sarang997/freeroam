@@ -162,6 +162,11 @@ impl Input {
         !self.flying && self.on(KeyCode::KeyW, KeyCode::ArrowUp) > 0.
     }
 
+    /// Whether either pedal is down, to go ahead or back.
+    pub fn sets_off(&self) -> bool {
+        !self.flying && self.on(KeyCode::KeyW, KeyCode::ArrowUp) + self.on(KeyCode::KeyS, KeyCode::ArrowDown) > 0.
+    }
+
     pub fn horn(&self) -> bool {
         self.held.contains(&KeyCode::KeyT)
     }

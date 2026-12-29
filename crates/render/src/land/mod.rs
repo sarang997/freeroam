@@ -86,6 +86,8 @@ impl Ring {
 }
 
 pub struct LandLayer {
+    /// Around where things are kept, if that is not the eye.
+    pub anchor: Option<DVec3>,
     land: Arc<Land>,
     plants: InstanceField,
     /// The same trees far away, as pictures.
@@ -272,6 +274,7 @@ impl LandLayer {
             block: make(&solid, &stone_layout, &blocks, Kind::Opaque, "block_vertex", Some("block_fragment"), back),
             shade_block: make(&solid, &stone_layout, &blocks, Kind::Shadow, "block_vertex", None, back),
             land,
+            anchor: None,
             plants: field,
             woods,
             blocks,
@@ -339,7 +342,7 @@ impl Layer for LandLayer {
                 self.store(core, ring, key, &batch);
             }
         }
-        let eye = view.camera.eye;
+        let eye = self.anchor.unwrap_or(view.camera.eye);
         self.forget(eye);
         for (n, ring) in self.rings.iter_mut().enumerate() {
             let missing: Vec<Key> = ring.missing(eye).take(BUSY.saturating_sub(ring.busy.len())).collect();

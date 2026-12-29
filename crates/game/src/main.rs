@@ -9,6 +9,7 @@ mod fly;
 mod input;
 mod life;
 mod light;
+mod opening;
 mod overlay;
 mod panel;
 mod sound;
@@ -26,6 +27,8 @@ pub struct Options {
     watch: bool,
     profile: bool,
     winter_ridge: bool,
+    /// Begins with the mountains from the air and a button.
+    opening: bool,
     /// Starts beside a dhaba instead: its number, or part of its name.
     dhaba: Option<String>,
     /// Closes the window after so many seconds and tells how even the pictures were. 0 keeps it open.
@@ -63,6 +66,9 @@ fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|a| a == "panels") {
         return tour::panels(&from, &to, hour);
     }
+    if args.first().is_some_and(|a| a == "opening") {
+        return tour::opening(&text("--folder", "out/opening"), &from, &to, hour);
+    }
     if args.first().is_some_and(|a| a == "lamps") {
         return tour::lamps(&text("--folder", "out/lamps/now"), &text("--only", ""));
     }
@@ -98,5 +104,8 @@ fn main() -> anyhow::Result<()> {
         let size = [number("--width", "2560")? as u32, number("--height", "1440")? as u32];
         return film::shoot(&text("--folder", "out/film"), &text("--only", ""), size, args.iter().any(|a| a == "--stills"));
     }
-    window::run(Options { from, to, hour, profile: args.iter().any(|a| a == "--profile"), watch: args.iter().any(|a| a == "--watch"), dhaba: Some(text("--dhaba", "")).filter(|d| !d.is_empty()), winter_ridge: args.iter().any(|a| a == "--winter-ridge"), seconds: number("--seconds", "0")?, volume: number("--volume", "-1").ok().filter(|v| *v >= 0.) })
+    // Runs that measure or show something particular go straight to the road.
+    let has = |name: &str| args.iter().any(|a| a == name);
+    let opening = has("--opening") || !["--no-opening", "--seconds", "--watch", "--profile", "--winter-ridge", "--dhaba"].into_iter().any(has);
+    window::run(Options { from, to, hour, opening, profile: args.iter().any(|a| a == "--profile"), watch: args.iter().any(|a| a == "--watch"), dhaba: Some(text("--dhaba", "")).filter(|d| !d.is_empty()), winter_ridge: args.iter().any(|a| a == "--winter-ridge"), seconds: number("--seconds", "0")?, volume: number("--volume", "-1").ok().filter(|v| *v >= 0.) })
 }

@@ -5,6 +5,7 @@ use crate::fly::{Fly, Wish};
 use crate::input::Input;
 use crate::life::{self, Around, Flocks, Hearths, Showers};
 use crate::light::{Eye, Lighting, Nightly};
+use crate::opening::{Aside, Opening, View};
 use crate::sound::Scene;
 use glam::{DVec2, DVec3, Quat, Vec3};
 use sim::{ControlInput, Gaze};
@@ -151,6 +152,12 @@ pub struct Stage {
     pub camera: ChaseCamera,
     /// The free camera, while it is in use.
     pub fly: Option<Fly>,
+    /// The view of the mountains that the game begins with, and the way down from there.
+    pub opening: Option<Opening>,
+    /// The view that has drawn back from the truck because the game is paused. Nothing moves until it is back.
+    aside: Option<Aside>,
+    /// The truck stands with its handbrake on until somebody presses a pedal for the first time.
+    unattended: bool,
     pub hour: f32,
     pub sky: Sky,
     pub lighting: Lighting,
@@ -243,7 +250,7 @@ impl Stage {
         let people = PeopleLayer::new(&renderer.core);
         let flocks = Flocks::new(land.clone());
         let shader = Shader::new(ground.map.clone(), land.clone());
-        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, lighting: Lighting::default(), nightly: Nightly::default(), pupil: Eye::default(), seen_from: (DVec3::ZERO, hour), deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, life_shown: true, guests_shown: true, tunnels_shown: true, flocks, showers: Showers::default(), chosen: 0, moved: 0, ground, things, town, bores, under: 0., truck, traffic, distant, life, people, hearths: Hearths::default(), called: 0, fuel_stop: None, birds, knocks: [0; sim::ROCKS], thunder: vec![], rolling: None, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25, hands: ControlInput { throttle: 0., brake: 0., steer: 0., handbrake: false, low_range: false }, pedal: false };
+        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, opening: None, aside: None, unattended: false, hour, sky: Sky::VALLEY, lighting: Lighting::default(), nightly: Nightly::default(), pupil: Eye::default(), seen_from: (DVec3::ZERO, hour), deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, life_shown: true, guests_shown: true, tunnels_shown: true, flocks, showers: Showers::default(), chosen: 0, moved: 0, ground, things, town, bores, under: 0., truck, traffic, distant, life, people, hearths: Hearths::default(), called: 0, fuel_stop: None, birds, knocks: [0; sim::ROCKS], thunder: vec![], rolling: None, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25, hands: ControlInput { throttle: 0., brake: 0., steer: 0., handbrake: false, low_range: false }, pedal: false };
         stage.drive.open_road(hour);
         stage.drive.enliven(100, hour);
         stage.settle();
@@ -321,11 +328,14 @@ impl Stage {
         let mut recovered = false;
         self.hush();
         self.drive.horn = input.horn();
+        self.unattended &= self.opening.is_some() || !input.sets_off();
+        let left = self.unattended;
         let speed = self.drive.speed();
         self.drive.advance(dt, || {
             let recover = input.tick_recovery();
             recovered |= recover;
             self.hands = input.drive_tick(speed, recover);
+            self.hands.handbrake |= left;
             (self.hands, recover)
         });
         self.pedal = input.pedal();
@@ -359,6 +369,13 @@ impl Stage {
 
     fn follow(&mut self, dt: f64, jumped: bool) {
         self.time += dt;
+        if let Some(opening) = &mut self.opening {
+            // However long somebody looks at the mountains, it stays dry until well into the drive.
+            self.showers.wave_off();
+            if !opening.advance(dt) {
+                self.opening = None;
+            }
+        }
         let (at, turn, wheels) = self.drive.shown();
         if jumped {
             self.moved += 1;
@@ -436,6 +453,7 @@ impl Stage {
         self.drive.cuts = cuts + 1;
         self.drive.weather = weather;
         self.fly = None;
+        (self.unattended, self.aside) = (false, None);
         self.dirt = 0.25;
         self.spray = WheelSpray::default();
         self.ground.tracks.reset();
@@ -500,8 +518,59 @@ impl Stage {
 
     /// Everything that the ears need to know. `handbrake` is what the hands do.
     pub fn scene(&self, handbrake: bool, dt: f32) -> Scene<'_> {
-        let (eye, forward) = self.fly.as_ref().map_or((self.camera.eye, self.camera.forward), |f| (f.eye, f.forward()));
-        Scene { drive: &self.drive, cars: if self.traffic_shown { &self.cars } else { &[] }, eye, forward, flying: self.fly.is_some(), hour: self.hour, wind: (self.drive.weather.now.wind as f32).max(self.sky.wind), snow: self.sky.snow, rain: self.drive.weather.now.rain as f32, wet: self.wet(), handbrake, happenings: self.drive.wayside.as_ref().map_or(&[], |w| &w.heard), thunder: self.rolling, birds: self.flocks.shown.then_some(&self.flocks.birds), moved: self.moved, dt }
+        let View { eye, forward, .. } = self.view();
+        Scene { drive: &self.drive, cars: if self.traffic_shown { &self.cars } else { &[] }, eye, forward, flying: self.fly.is_some() || self.opening.is_some(), hour: self.hour, wind: (self.drive.weather.now.wind as f32).max(self.sky.wind), snow: self.sky.snow, rain: self.drive.weather.now.rain as f32, wet: self.wet(), handbrake, happenings: self.drive.wayside.as_ref().map_or(&[], |w| &w.heard), thunder: self.rolling, birds: self.flocks.shown.then_some(&self.flocks.birds), moved: self.moved, dt }
+    }
+
+    /// What the truck's own camera sees.
+    fn behind(&self) -> View {
+        View { eye: self.camera.eye, forward: self.camera.forward, fov: self.camera.fov }
+    }
+
+    /// Where the picture is taken from.
+    pub fn view(&self) -> View {
+        let at = self.drive.shown().0;
+        match (&self.opening, &self.fly, &self.aside) {
+            (Some(o), _, _) => o.view(at, self.behind()),
+            (None, Some(f), _) => View { eye: f.eye, forward: f.forward(), fov: f.fov },
+            (None, None, Some(a)) => a.view(at, self.behind()),
+            (None, None, None) => self.behind(),
+        }
+    }
+
+    /// Draws the view back from the truck while the game is paused, and in again afterwards.
+    pub fn stand_aside(&mut self, paused: bool, dt: f64) {
+        // Under a hill there is nowhere to go, and the free camera stays where the player has put it.
+        let could = self.fly.is_none() && self.opening.is_none();
+        if paused && could && self.aside.is_none() && !self.drive.weather.sheltered {
+            self.aside = Some(Aside::new(self.drive.shown().0, self.behind(), |x, z| self.ground_at(x, z)));
+        }
+        if !could || self.aside.as_mut().is_some_and(|a| !a.advance(paused, dt)) {
+            self.aside = None;
+        }
+    }
+
+    /// How far the view has drawn back, from 0 to 1. None once it is with the truck.
+    pub fn aside(&self) -> Option<f64> {
+        self.aside.as_ref().map(Aside::gone)
+    }
+
+    /// Goes up to look at the mountains, and stays there until somebody starts.
+    pub fn open(&mut self) {
+        let opening = Opening::new(self.drive.shown().0, |x, z| self.ground_at(x, z));
+        (self.opening, self.unattended) = (Some(opening), true);
+        let eye = self.view().eye;
+        self.ground.settle(&self.renderer.core, eye);
+    }
+
+    /// The player starts, which takes the view down to the truck. Once more, it is already there.
+    pub fn start(&mut self) {
+        let Some(mut opening) = self.opening.take() else { return };
+        if !opening.waits() {
+            return;
+        }
+        opening.start(self.drive.shown().0, self.behind(), |x, z| self.ground_at(x, z));
+        self.opening = Some(opening);
     }
 
     /// Changes between the truck's camera and the free one, which starts at the same place.
@@ -656,8 +725,9 @@ impl Stage {
     }
 
     /// Tells the other drivers about the player and the camera, and has the picture follow them. Gives what can be seen, and
-    /// how much time has passed since the last picture.
-    fn mind_traffic(&mut self, eye: DVec3, forward: Vec3, fov: f32, aspect: f32) -> (Gaze, f32) {
+    /// how much time has passed since the last picture. `near` is the view that they mind, `from` where the picture is taken.
+    fn mind_traffic(&mut self, near: View, from: DVec3, aspect: f32) -> (Gaze, f32) {
+        let View { eye, forward, fov } = near;
         let up = (fov.to_radians() / 2.).tan();
         // From the middle of the picture to its corners, and a little more for a camera that turns.
         let edge = f64::from((up.hypot(up * aspect)).atan() + 0.12).cos();
@@ -667,11 +737,11 @@ impl Stage {
         let wet = (1. - self.drive.weather.grip() as f32).max(0.2 * self.sky.wet) / 0.45;
         let slippery = ((self.drive.at().y * REAL_HEIGHT - f64::from(self.sky.snow)) / 300.).clamp(0., 0.7).max(wet.min(0.9).into()) as f32;
         self.drive.attend(self.hour, slippery, flying.then_some((eye.x, eye.z)), gaze);
-        self.drive.others(eye, &mut self.cars);
+        self.drive.others(from, &mut self.cars);
         let own = (!flying).then(|| self.drive.shown().0);
         let dt = (self.time - self.drawn).clamp(0., 0.1) as f32;
         self.drawn = self.time;
-        self.traffic.follow(&self.cars, &Watch { eye, own, cuts: self.drive.cuts, now: self.time, dt }, &mut self.dust);
+        self.traffic.follow(&self.cars, &Watch { eye: from, own, cuts: self.drive.cuts, now: self.time, dt }, &mut self.dust);
         (gaze, dt)
     }
 
@@ -739,43 +809,48 @@ impl Stage {
 
     pub fn draw(&mut self, target: &wgpu::TextureView, size: [u32; 2], dt: f64) {
         let (at, turn, _) = self.drive.shown();
-        let (eye, forward, fov) = match &self.fly {
-            Some(f) => (f.eye, f.forward(), f.fov),
-            None => (self.camera.eye, self.camera.forward, self.camera.fov),
-        };
+        let View { eye, forward, fov } = self.view();
         let focus = if self.fly.is_some() { eye } else { at };
-        let (gaze, passed) = self.mind_traffic(eye, forward, fov, size[0] as f32 / size[1] as f32);
-        self.mind_weather(eye, forward, passed);
+        // Seen from the air at first, everything already goes on around the truck, so that it is there on arrival.
+        let away = self.opening.is_some() || self.aside.is_some();
+        let near = if away { self.behind() } else { View { eye, forward, fov } };
+        let anchor = away.then_some(near.eye);
+        (self.things.anchor, self.town.anchor) = (anchor, anchor);
+        let (gaze, passed) = self.mind_traffic(near, eye, size[0] as f32 / size[1] as f32);
+        self.mind_weather(near.eye, near.forward, passed);
         // Birds that are posed for a picture hold still.
         if self.flocks.shown {
-            self.mind_birds(eye, Some(gaze), passed, false);
+            self.mind_birds(near.eye, Some(gaze), passed, false);
         }
         life::show(&self.drive, &mut self.life, &mut self.dust, &mut self.knocks, passed);
         self.hearths.shown = self.guests_shown;
-        self.hearths.show(&self.drive, &mut self.people, &mut self.traffic.hoses, &mut self.town.lamps, &mut self.dust, eye, self.hour, passed);
+        self.hearths.show(&self.drive, &mut self.people, &mut self.traffic.hoses, &mut self.town.lamps, &mut self.dust, near.eye, self.hour, passed);
         let shade = {
             let sun = caster_at(self.hour, &self.night(eye));
             self.shader.update(&self.renderer, focus, sun, false)
         };
         // Fog lies on the lowest ground around.
         let map = &self.ground.map;
-        let floor = (0..121).map(|i| map.height(DVec2::new(eye.x + f64::from(i % 11 - 5) * 220., eye.z + f64::from(i / 11 - 5) * 220.))).fold(f32::MAX, f32::min) + 44.;
+        let floor = (0..121).map(|i| map.height(DVec2::new(near.eye.x + f64::from(i % 11 - 5) * 220., near.eye.z + f64::from(i / 11 - 5) * 220.))).fold(f32::MAX, f32::min) + 44.;
         self.deck = if (self.deck - floor).abs() > 150. { floor } else { self.deck + (floor - self.deck) * (dt as f32 * 0.8).min(1.) };
         let sky = self.sky;
         let dark = ((-0.1 - sun_at(self.hour).y) / 0.2).clamp(0., 1.);
         let weather = &self.drive.weather;
         let now = weather.now;
+        // The mountains show themselves at first. Whatever the weather is comes in on the way down.
+        let hidden = self.opening.as_ref().map_or(1., |o| o.down() as f32);
+        let clear = |usual: f32, most: f32| usual.min(most) + (usual - usual.min(most)) * hidden;
         let air = Air {
-            cloud: sky.clouds.max(now.cloud as f32),
+            cloud: clear(sky.clouds.max(now.cloud as f32), 0.38),
             rain: now.rain as f32,
             snow: now.snow as f32,
-            dust: now.dust as f32,
-            fog: now.fog as f32,
-            haze: sky.haze + self.nightly.fog * dark * 0.7,
+            dust: clear(now.dust as f32, 0.),
+            fog: clear(now.fog as f32, 0.),
+            haze: clear(sky.haze + self.nightly.fog * dark * 0.7, 0.32),
             wind: sky.wind.max(now.wind as f32),
             wet: self.wet(),
             // At night cold air gathers on the floor of the valley.
-            veil: (sky.mist * 0.35).max(now.veil as f32) + self.nightly.fog * dark * 0.55,
+            veil: clear((sky.mist * 0.35).max(now.veil as f32) + self.nightly.fog * dark * 0.55, 0.07),
             deck: self.deck,
             // Snow below the usual line has fallen lately, and lies on everything.
             fresh: ((3700. - sky.snow) / 500.).clamp(0., 1.).max(weather.fresh as f32),

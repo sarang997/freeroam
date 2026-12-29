@@ -1,6 +1,7 @@
 //! Atlas's panels over the picture: title, buttons, guide, map, light and air, and the frame inspector.
 mod fuel;
 mod pause;
+mod start;
 use crate::cabin::{Cabin, Engine};
 use crate::choices::Choices;
 use crate::light::{self, Lighting, Nightly};
@@ -182,6 +183,15 @@ impl Panel {
     pub fn key(&mut self, key: KeyCode, stage: &mut Stage) -> bool {
         use KeyCode::*;
         const PLACES: [KeyCode; 8] = [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8];
+        if stage.opening.is_some() {
+            match key {
+                Enter | NumpadEnter | Space => stage.start(),
+                KeyN => self.mute(),
+                F11 => return false,
+                _ => {}
+            }
+            return true;
+        }
         if self.paused() {
             match key {
                 Escape => self.back(),
@@ -323,9 +333,18 @@ impl Panel {
                 self.flight = None;
             }
         }
+        if let Some(opening) = &stage.opening {
+            if start::show(ctx, opening) {
+                stage.start();
+            }
+            return;
+        }
         self.say(ctx, info.dt);
         if self.pause.is_some() {
-            self.menu(ctx);
+            self.menu(ctx, stage);
+            return;
+        }
+        if stage.aside().is_some() {
             return;
         }
         // Somebody presses the pedal of a truck whose engine is off.

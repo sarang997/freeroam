@@ -2,7 +2,7 @@
 
 An open world driving game set in Himachal, in the Indian Himalayas, on a custom engine written in Rust. Drive from the plains up to Spiti through towns, traffic, tunnels, fog and snow.
 
-![Sunrise over a foggy valley](docs/sunrise.jpg)
+![The start screen, over the mountains around Kullu](docs/start.jpg)
 
 ## Play on a Mac
 
@@ -13,6 +13,8 @@ You need a Mac with Apple silicon (M1 or later) and macOS 12 or later.
 3. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
 
 The first start can take half a minute with an empty window, because the game paints its trees and houses once and keeps them. After that it starts in a few seconds.
+
+Press **Start**, or Enter, to fly down to your truck. Press Enter again to skip the flight.
 
 | Key | Action |
 | --- | --- |
@@ -28,6 +30,8 @@ The first start can take half a minute with an empty window, because the game pa
 **If it runs slowly**, press **F2**, scroll down and choose **720p**. Press **I** to see the frame rate.
 
 ![A petrol pump at dusk](docs/petrol-pump.jpg)
+
+![Sunrise over a foggy valley](docs/sunrise.jpg)
 
 ## Build it yourself
 

@@ -120,6 +120,9 @@ impl Shown {
         stage.showers.wave_off();
         // Other weather each time.
         stage.drive.weather.hours += std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |t| (t.as_secs() % 2400) as f64 * 0.1);
+        if options.opening {
+            stage.open();
+        }
         window.set_title("Freeroam");
         let mut overlay = Overlay::new(&handle, config.format, &stage);
         let mut kept = Choices::load(&kept_in("choices.txt"));
@@ -164,10 +167,18 @@ impl Shown {
             self.pilot = None;
         }
         let paused = self.overlay.panel.paused();
+        if self.stage.opening.is_some() {
+            // Nobody drives yet.
+            input.clear();
+            // Nor does anybody press the button of a run that is timed.
+            if self.counted.is_some() && self.begun.elapsed().as_secs_f32() > 6. {
+                self.stage.start();
+            }
+        }
         if paused {
             // A pedal that was held when the menu opened is not still down when it closes.
             input.clear();
-        } else {
+        } else if self.stage.aside().is_none() {
             match &mut self.pilot {
                 Some(p) if p.left() > 30. => self.stage.follow_road(p),
                 _ => self.stage.advance(dt.min(0.25), input),
@@ -201,7 +212,7 @@ impl Shown {
             input.clear();
         }
         let choices = self.overlay.panel.choices;
-        if paused {
+        if paused || self.stage.aside().is_some() {
             self.sound.pause();
         } else {
             self.sound.update(&self.stage.scene(input.handbrake(), dt.min(0.1) as f32), choices.loud());
@@ -242,7 +253,7 @@ impl App {
         if ctx.input(|i| i.modifiers.mac_cmd) {
             return;
         }
-        if let (KeyCode::BracketLeft | KeyCode::BracketRight, false) = (key, shown.overlay.panel.paused()) {
+        if let (KeyCode::BracketLeft | KeyCode::BracketRight, false) = (key, shown.overlay.panel.paused() || shown.stage.opening.is_some()) {
             let by = if key == KeyCode::BracketLeft { -0.25 } else { 0.25 };
             shown.stage.hour = (shown.stage.hour + by).rem_euclid(24.);
             return;
@@ -307,7 +318,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left | MouseButton::Right, .. } => self.looking = state == ElementState::Pressed && !over,
-            WindowEvent::MouseWheel { delta, .. } if !over => {
+            WindowEvent::MouseWheel { delta, .. } if !over && self.shown.as_ref().is_some_and(|s| s.stage.opening.is_none()) => {
                 let by = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y * 40.,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32,
@@ -343,7 +354,7 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let (DeviceEvent::MouseMotion { delta: (x, y) }, true, Some(shown)) = (event, self.looking, &mut self.shown) {
-            if shown.overlay.panel.paused() {
+            if shown.overlay.panel.paused() || shown.stage.opening.is_some() {
                 return;
             }
             shown.overlay.panel.flight = None;

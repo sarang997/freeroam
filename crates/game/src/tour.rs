@@ -1,7 +1,7 @@
 //! Drives the road without a window, always in the same way, takes pictures and measures.
 use crate::fly::Wish;
 use crate::input::{Action, Input};
-use crate::stage::{pilot, Stage};
+use crate::stage::{pilot, Sky, Stage};
 use render::{Capture, Gpu, PassTimes, Settings, CAPTURE, PASSES};
 use std::path::Path;
 use std::time::Instant;
@@ -658,11 +658,11 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
     use Do::{Key, Press, Type};
     let steps: [(&str, &[Do], u32); 26] = [
         ("drive", &[], 40),
-        ("paused", &[Key(K::Escape), Key(K::KeyM), Key(K::Digit1)], 40),
+        ("paused", &[Key(K::Escape), Key(K::KeyM), Key(K::Digit1)], 150),
         ("controls", &[Press("Controls")], 40),
         ("back", &[Key(K::Escape)], 10),
-        ("resumed", &[Key(K::Escape)], 40),
-        ("menu", &[Press("Menu   Esc"), Press("Resume")], 40),
+        ("resumed", &[Key(K::Escape)], 130),
+        ("menu", &[Press("Menu   Esc"), Press("Resume")], 130),
         ("light", &[Press("Light   F2"), Press("Stats   I")], 60),
         ("picture", &[Press("Exposure"), Press("Ambient light"), Press("Contrast"), Press("Saturation"), Press("Warmth"), Press("Automatic eye")], 40),
         ("reset", &[Press("Reset picture")], 90),
@@ -720,24 +720,24 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
         }
         anyhow::ensure!(name == "search" || !overlay.ctx.wants_keyboard_input(), "the search field still takes the keys after {name}");
         anyhow::ensure!(overlay.panel.paused() == matches!(name, "paused" | "controls" | "back"), "the menu is wrong after {name}");
+        let still = |stage: &Stage| (stage.drive.shown().0, stage.cars().iter().map(|c| c.at).collect::<Vec<_>>());
+        let before = still(&stage);
         for _ in 0..frames {
-            if !overlay.panel.paused() {
+            if !overlay.panel.paused() && stage.aside().is_none() {
                 stage.advance(1. / 60., &mut Input::default());
                 stage.glide(Wish::default(), 1. / 60.);
             }
             run(&mut overlay, &mut stage, vec![]);
         }
-        if overlay.panel.paused() {
-            let still = shot.read(&handle.device, &handle.queue)?;
-            for _ in 0..30 {
-                run(&mut overlay, &mut stage, vec![]);
+        let away = stage.view().eye.distance(stage.drive.at());
+        match name {
+            "paused" | "controls" | "back" => {
+                anyhow::ensure!(still(&stage) == before, "something moves behind the menu");
+                anyhow::ensure!(stage.fly.is_none(), "a key reached the game behind the menu");
+                anyhow::ensure!(away > 45., "the view is only {away:.0} m from the truck after {name}");
             }
-            let (now, before) = (shot.read(&handle.device, &handle.queue)?, still);
-            let most = now.iter().zip(&before).map(|(a, b)| a.abs_diff(*b)).max();
-            let moved = now.iter().zip(&before).filter(|(a, b)| a.abs_diff(**b) > 6).count();
-            println!("{name}: behind the menu {moved} of {} values changed, by {most:?} at most", now.len());
-            anyhow::ensure!(moved * 1000 < now.len(), "the picture moves behind the menu");
-            anyhow::ensure!(stage.fly.is_none(), "a key reached the game behind the menu");
+            "resumed" | "menu" => anyhow::ensure!(stage.aside().is_none() && away < 12. && still(&stage) != before, "the game does not go on after {name}"),
+            _ => {}
         }
         shot.save(&handle, Path::new(&format!("out/preview/panel_{name}.png")))?;
         let eye = stage.fly.as_ref().map(|f| f.eye.as_ivec3());
@@ -1227,5 +1227,158 @@ pub fn departure(hour: f32, wait: f32, hide: bool) -> anyhow::Result<()> {
             sim.clear();
         }
     }
+    Ok(())
+}
+
+/// The first picture and the way down from it, as a player sees them. Presses the button, and makes sure that the keys do
+/// nothing before that, that the scenery is there on arrival, and that the truck can then be driven.
+pub fn opening(folder: &str, from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
+    use crate::overlay::Overlay;
+    use crate::panel::Info;
+    use egui::{Event, Id, PointerButton, Rect};
+    use winit::keyboard::KeyCode as K;
+    std::fs::create_dir_all(folder)?;
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), from, to, hour)?;
+    stage.renderer.measure_every(1);
+    stage.showers.pass = true;
+    // The worst weather that is to come over the truck, which nobody may notice.
+    let (p, seed, hours) = (stage.drive.at(), stage.drive.weather.seed, stage.drive.weather.hours);
+    let rain = |h: f64| sim::forecast(seed, p.x, p.y, p.z, h).rain;
+    let worst = (0..2400).map(|k| hours + f64::from(k) * 0.1).max_by(|a, b| rain(*a).total_cmp(&rain(*b))).unwrap_or(hours);
+    println!("the forecast is {:.2} of rain", rain(worst));
+    stage.drive.weather.hours = worst;
+    stage.showers.wave_off();
+    stage.open();
+    let shot = Capture::new(&handle.device, [1440, 810]);
+    let mut overlay = Overlay::new(&handle, CAPTURE, &stage);
+    let mut input = Input::default();
+    let mut wettest = 0f64;
+    let (mut most, mut graphics, mut slow) = (0, vec![], vec![]);
+    let mut run = |overlay: &mut Overlay, stage: &mut Stage, input: &mut Input, events: Vec<Event>| {
+        let begun = Instant::now();
+        stage.advance(1. / 60., input);
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440., 810.))), events, ..Default::default() };
+        overlay.frame(&handle, stage, raw, &shot.view, &Info { dt: 1. / 60., chip: &handle.name, size: shot.size, low_range: false });
+        slow.push(begun.elapsed().as_secs_f32() * 1000.);
+        handle.device.poll(wgpu::Maintain::Wait);
+        graphics.extend(stage.renderer.times().map(|t| t.total));
+        most = most.max(stage.missing());
+        wettest = wettest.max(stage.drive.weather.now.rain).max(stage.drive.weather.wet);
+    };
+    let save = |name: &str| shot.save(&handle, Path::new(&format!("{folder}/{name}.png")));
+    let at = stage.drive.at();
+    for key in [K::Escape, K::KeyM, K::KeyF, K::KeyW, K::Digit1] {
+        anyhow::ensure!(overlay.panel.key(key, &mut stage), "{key:?} gets past the first picture");
+    }
+    for frame in 0..240 {
+        run(&mut overlay, &mut stage, &mut input, vec![]);
+        if frame == 60 {
+            save("0_title")?;
+        }
+    }
+    anyhow::ensure!(stage.opening.as_ref().is_some_and(|o| o.waits()) && !overlay.panel.paused(), "the first picture does not wait");
+    let rect = overlay.ctx.data(|d| d.get_temp::<Rect>(Id::new("Start"))).ok_or_else(|| anyhow::anyhow!("there is no button"))?;
+    let button = |pressed| Event::PointerButton { pos: rect.center(), button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    for event in [Event::PointerMoved(rect.center()), button(true), button(false)] {
+        run(&mut overlay, &mut stage, &mut input, vec![event]);
+    }
+    anyhow::ensure!(stage.opening.as_ref().is_some_and(|o| !o.waits()), "the button does nothing");
+    let mut frames = 0;
+    let mut before = stage.view();
+    while stage.opening.is_some() {
+        run(&mut overlay, &mut stage, &mut input, vec![]);
+        frames += 1;
+        if frames % 39 == 0 {
+            save(&format!("1_down_{:02}", frames / 39))?;
+            println!("{:.1} s: {:.0} m from the truck, {} sheets of ground missing, pictures take {:.1} ms", f64::from(frames) / 60., stage.view().eye.distance(at), stage.missing(), stage.renderer.times().map_or(0., |t| t.total));
+        }
+        anyhow::ensure!(frames < 600, "the view never arrives");
+        if stage.opening.is_some() {
+            before = stage.view();
+        }
+    }
+    let now = stage.view();
+    println!("arrived after {frames} pictures: the last step is {:.3} m and {:.4} radians, {} sheets of ground missing", now.eye.distance(before.eye), now.forward.angle_between(before.forward), stage.missing());
+    anyhow::ensure!(now.eye.distance(before.eye) < 0.1 && now.forward.angle_between(before.forward) < 0.01, "the view jumps on arrival");
+    save("2_arrived")?;
+    for _ in 0..90 {
+        run(&mut overlay, &mut stage, &mut input, vec![]);
+    }
+    save("3_settled")?;
+    anyhow::ensure!(stage.drive.at().distance(at) < 0.5, "the truck moved {:.1} m by itself", stage.drive.at().distance(at));
+    anyhow::ensure!(!overlay.panel.key(K::KeyW, &mut stage), "the pedal does not reach the truck");
+    input.press(K::KeyW, false);
+    for _ in 0..180 {
+        run(&mut overlay, &mut stage, &mut input, vec![]);
+    }
+    anyhow::ensure!(stage.drive.at().distance(at) > 3., "the truck does not drive");
+    save("4_driving")?;
+    // Once more with the keys: Enter starts, a second press goes straight to the truck, and it can also back away.
+    input = Input::default();
+    for _ in 0..240 {
+        input.press(K::Space, false);
+        run(&mut overlay, &mut stage, &mut input, vec![]);
+    }
+    input.clear();
+    stage.open();
+    let at = stage.drive.at();
+    for _ in 0..20 {
+        run(&mut overlay, &mut stage, &mut input, vec![]);
+    }
+    overlay.panel.key(K::Enter, &mut stage);
+    for _ in 0..60 {
+        run(&mut overlay, &mut stage, &mut input, vec![]);
+    }
+    anyhow::ensure!(stage.opening.as_ref().is_some_and(|o| !o.waits()), "Enter does not start");
+    overlay.panel.key(K::Enter, &mut stage);
+    anyhow::ensure!(stage.opening.is_none(), "a second press does not skip the way down");
+    for _ in 0..60 {
+        run(&mut overlay, &mut stage, &mut input, vec![]);
+    }
+    save("5_skipped")?;
+    anyhow::ensure!(stage.drive.at().distance(at) < 0.3, "the truck rolls away");
+    input.press(K::KeyS, false);
+    for _ in 0..180 {
+        run(&mut overlay, &mut stage, &mut input, vec![]);
+    }
+    anyhow::ensure!(stage.drive.at().distance(at) > 2., "the truck does not back away");
+    // Pausing at speed in the rain, and going on as if nothing had happened.
+    input.clear();
+    input.press(K::KeyW, false);
+    stage.sky = Sky::RAIN;
+    let mut wait = |stage: &mut Stage, overlay: &mut Overlay, frames: u32| {
+        for _ in 0..frames {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440., 810.))), ..Default::default() };
+            if !overlay.panel.paused() && stage.aside().is_none() {
+                stage.advance(1. / 60., &mut input);
+            }
+            overlay.frame(&handle, stage, raw, &shot.view, &Info { dt: 1. / 60., chip: &handle.name, size: shot.size, low_range: false });
+            handle.device.poll(wgpu::Maintain::Wait);
+        }
+    };
+    wait(&mut stage, &mut overlay, 420);
+    let (speed, view) = (stage.drive.speed(), stage.view());
+    save("6_rain")?;
+    overlay.panel.key(K::Escape, &mut stage);
+    for k in 0..4 {
+        wait(&mut stage, &mut overlay, 30);
+        save(&format!("7_paused_{k}"))?;
+    }
+    overlay.panel.key(K::Escape, &mut stage);
+    let mut frames = 0;
+    let mut last = stage.view();
+    while stage.aside().is_some() {
+        last = stage.view();
+        wait(&mut stage, &mut overlay, 1);
+        frames += 1;
+        anyhow::ensure!(frames < 200, "the view does not come back");
+    }
+    println!("paused at {:.0} km/h and back after {frames} pictures at {:.0} km/h, {:.3} m from where the view was", speed * 3.6, stage.drive.speed() * 3.6, stage.view().eye.distance(view.eye));
+    anyhow::ensure!(stage.drive.speed() == speed && speed > 5. && stage.view().eye.distance(view.eye) < 0.01 && last.eye.distance(view.eye) < 0.2, "the menu changes the drive");
+    save("8_back")?;
+    anyhow::ensure!(wettest == 0., "it rains at the start");
+    println!("at most {most} sheets missing. Graphics p50 {:.1} p99 {:.1} ms, processor p50 {:.1} p99 {:.1} ms", share(&mut graphics, 0.5), share(&mut graphics, 0.99), share(&mut slow, 0.5), share(&mut slow, 0.99));
     Ok(())
 }
