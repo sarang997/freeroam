@@ -83,7 +83,7 @@ struct Setup {
     planes: [[[f32; 4]; 5]; VIEWS],
     reach: f32,
     levels: u32,
-    pad: [f32; 2],
+    transition: [f32; 2],
     near: [f32; 2],
     far: [f32; 2],
     last: [f32; 2],
@@ -157,11 +157,14 @@ pub struct Span {
     pub casts_from: f32,
     /// Whether new patches fade in instead of being there at once.
     pub soft: bool,
+    /// Fraction of each level over which two meshes share coverage,
+    /// and stable per-instance variation (requires a seed in data[2]).
+    pub transition: [f32; 2],
 }
 
 impl Default for Span {
     fn default() -> Self {
-        Self { near: [-2., -1.], far: [1e8, 2e8], last: [0.; 2], spares: 4096, casts_from: 0., soft: false }
+        Self { near: [-2., -1.], far: [1e8, 2e8], last: [0.; 2], spares: 4096, casts_from: 0., soft: false, transition: [0.12, 0.] }
     }
 }
 
@@ -562,7 +565,7 @@ impl InstanceField {
                 // Detail follows pixels, not metres. 1 is 1080 lines at 56 degrees.
                 reach: self.reach * (0.000_985 / view.pixel).clamp(0.5, 2.5),
                 levels: self.levels as u32,
-                pad: [0.; 2],
+                transition: self.span.transition,
                 near: self.span.near,
                 far: self.span.far,
                 last: self.span.last,

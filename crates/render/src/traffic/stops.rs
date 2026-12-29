@@ -162,6 +162,7 @@ impl Stop {
                         ],
                         paint: [colour[0], colour[1], colour[2], 0.08],
                         lamps: [0.; 4],
+                        dents: [[0.; 4]; 2],
                         more: [fade.min(1.), 0., (model + 6) as f32, step],
                     },
                 ));

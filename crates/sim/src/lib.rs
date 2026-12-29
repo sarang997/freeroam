@@ -4,6 +4,7 @@
 //! its winch are worked out here. Rapier only finds and resolves collisions.
 
 pub mod birds;
+pub mod fuel;
 pub mod clock;
 pub mod controls;
 pub mod drives;
@@ -13,6 +14,8 @@ pub mod journey;
 pub mod math;
 pub mod physics;
 pub mod state;
+mod impact;
+pub use impact::Damage;
 pub mod traffic;
 pub mod truck;
 pub mod tuning;

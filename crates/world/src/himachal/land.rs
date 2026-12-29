@@ -360,6 +360,7 @@ pub struct Land {
     towns: Towns,
     /// Whether houses gather in clusters with irregular plans. See `enliven`.
     pub organic: bool,
+    pub stations: Vec<super::Station>,
     /// Made when somebody first asks: see `sites_of`, `sign_book` and `RoadNet`.
     pub(super) parked: OnceLock<super::parked::ParkedTiles>,
     pub(super) sites: OnceLock<super::sites::SiteBook>,
@@ -393,6 +394,7 @@ impl Land {
             road_index: LineIndex::new::<RoadLine>(&[], 64.0),
             river_index: LineIndex::new(&data.rivers, 128.0),
             data,
+            stations: Vec::new(),
             parked: OnceLock::new(),
             sites: OnceLock::new(),
             signs: OnceLock::new(),
@@ -621,6 +623,34 @@ impl Land {
             }
             self.cut_roads(out, grain, open, scratch);
         });
+        // Grade the turnout into the same height grid sampled by tyres and ground tiles.
+        if grain <= 8. {
+            for a in &self.stations {
+                let reach = step * side as f64;
+                if a.x < x0 - 49. || a.x > x0 + reach + 49. || a.z < z0 - 49. || a.z > z0 + reach + 49. {continue;}
+                for j in span(a.z - 49., a.z + 49., z0, step, side) {
+                    for i in span(a.x - 49., a.x + 49., x0, step, side) {
+                        let (u, d) = a.local(x0 + i as f64 * step, z0 + j as f64 * step);
+                        if u.abs() >= 39. || d < -a.paved || d > a.office() + 9. { continue; }
+                        let k = j * side + i;
+                        let t = (d / 2.3).min((a.office() + 9. - d) / 6.).min((39. - u.abs()) / 8.).clamp(0., 1.);
+                        out.height[k] += (a.at(u, d).y as f32 - out.height[k]) * (t * t * (3. - 2. * t)) as f32;
+                        // Reuse the road's material, edge line, tyre grip and grit
+                        // through each driveway. Never paint over the centre line.
+                        let gap = a.pavement(u, d).max(-d - 1.6);
+                        if gap < 2.5 && gap < f64::from(out.gap[k]) {
+                            if out.road[k] != a.road as i16 {
+                                let way = f64::from(a.way);
+                                out.road[k] = a.road as i16;
+                                out.along[k] = (a.s + u * way) as f32;
+                                out.aside[k] = ((a.paved + d) * way) as f32;
+                            }
+                            out.gap[k] = gap as f32;
+                        }
+                    }
+                }
+            }
+        }
         if grain <= 16.0 && !self.lakes.slots.is_empty() {
             self.fill_lakes(out);
         }

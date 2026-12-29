@@ -10,7 +10,7 @@ struct Family {
     shadow: vec4f,        // level that casts in each map, or −1
 }
 struct Args { indices: u32, count: atomic<u32>, first_index: u32, base: i32, first: u32 }
-struct Setup { planes: array<array<vec4f, 5>, 4>, reach: f32, levels: u32, pad: vec2f, near: vec2f, far: vec2f, last: vec2f, odd: vec2f }
+struct Setup { planes: array<array<vec4f, 5>, 4>, reach: f32, levels: u32, transition: vec2f, near: vec2f, far: vec2f, last: vec2f, odd: vec2f }
 @group(0) @binding(0) var<uniform> setup: Setup;
 @group(0) @binding(1) var<storage, read> groups: array<Group>;
 @group(0) @binding(2) var<storage, read> field: array<Instance>;
@@ -70,15 +70,24 @@ fn choose(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) k: 
             if away < fam.until[l] { put(0u, fam.first + l, i, fade); }
             continue;
         }
+        // Only the near plant field opts in. Stagger trees with a stable
+        // seed instead of changing the distance with the frame number.
+        var distance_lod = away;
+        let plant = setup.transition.y > 0. && fam.levels == 3u;
+        if plant {
+            distance_lod *= 1. + setup.transition.y * (2. * fract(bitcast<f32>(it.c) * 37.1) - 1.);
+        }
         var from_ = 0.;
         for (var l = 0u; l < fam.levels; l++) {
             let end = fam.until[l];
-            let band = end * 0.88;
-            if away < end && (l == 0u || away >= from_) {
+            let blend = select(0.12, setup.transition.x, plant && l + 1u < fam.levels);
+            let band = end * (1. - blend);
+            if distance_lod < end && (l == 0u || distance_lod >= from_) {
                 var fade = 1.;
                 // In the last stretch the next level comes in while this one goes.
-                let gone = clamp((away - band) / (end - band), 0., 0.9999);
-                if away > band { fade = gone - 1.; }
+                let t = clamp((distance_lod - band) / (end - band), 0., 1.);
+                let gone = min(0.9999, select(t, t * t * (3. - 2. * t), plant));
+                if gone > 0. { fade = gone - 1.; }
                 put(0u, fam.first + l, i, fade);
                 if gone > 0. && l + 1u < fam.levels { put(0u, fam.first + l + 1u, i, gone); }
                 break;

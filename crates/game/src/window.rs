@@ -1,14 +1,13 @@
 //! The window, its keys and its mouse.
 use crate::input::{Action, Input};
-use crate::choices::{Choices, FILE};
+use crate::choices::Choices;
 use crate::overlay::Overlay;
 use crate::panel::Info;
 use crate::sound::Sound;
 use crate::stage::{pilot, Stage};
-use crate::{drive::Pilot, Options};
+use crate::{drive::Pilot, kept_in, Options};
 use anyhow::{Context, Result};
 use render::{Gpu, Settings};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 use wgpu as w;
@@ -38,6 +37,44 @@ struct Shown {
     begun: Instant,
     /// Milliseconds between pictures and spent on each, while they are being counted.
     counted: Option<[Vec<f32>; 2]>,
+    profile: Option<Profile>,
+}
+
+// Bounded, opt-in telemetry for long drives. No extra GPU readback or per-frame output
+// in the frame loop. Reuse the inspector's asynchronous GPU samples.
+#[derive(Default)]
+struct Profile {
+    elapsed: f64,
+    count: u32,
+    slow: u32,
+    worst: f64,
+    advance: f32,
+    acquire: f32,
+    encode: f32,
+    gpu: f32,
+    pending: usize,
+}
+
+impl Profile {
+    fn record(&mut self, dt:f64, advance:f32, acquire:f32, encode:f32, stage:&Stage) {
+        self.elapsed += dt;
+        self.count += 1;
+        self.slow += u32::from(dt > 0.020);
+        self.worst = self.worst.max(dt * 1000.);
+        self.advance = self.advance.max(advance);
+        self.acquire = self.acquire.max(acquire);
+        self.encode = self.encode.max(encode);
+        self.pending = self.pending.max(stage.missing());
+        if let Some(t) = stage.renderer.times() { self.gpu = self.gpu.max(t.total); }
+        if self.elapsed >= 1. {
+            let p = stage.drive.at();
+            let (active, visible) = stage.vehicles();
+            println!("drive x={:.0} z={:.0} fps={:.1} over20={} max_ms={:.2} advance_max={:.2} acquire_max={:.2} encode_max={:.2} gpu_sample_max={:.2} pending_max={} cars={active} visible={visible}",
+                p.x, p.z, f64::from(self.count)/self.elapsed, self.slow, self.worst, self.advance,
+                self.acquire, self.encode, self.gpu, self.pending);
+            *self = Self::default();
+        }
+    }
 }
 
 struct App {
@@ -59,7 +96,7 @@ pub fn run(options: Options) -> Result<()> {
 impl Shown {
     fn new(events: &ActiveEventLoop, options: &Options) -> Result<Self> {
         let size = winit::dpi::LogicalSize::new(1440., 810.);
-        let window = Arc::new(events.create_window(Window::default_attributes().with_title("Switchback: making the valley…").with_inner_size(size))?);
+        let window = Arc::new(events.create_window(Window::default_attributes().with_title("Freeroam: making the valley…").with_inner_size(size))?);
         let instance = Gpu::instance();
         let surface = instance.create_surface(window.clone())?;
         let gpu = Gpu::new(&instance, Some(&surface))?;
@@ -79,18 +116,20 @@ impl Shown {
         }
         let pilot = if options.watch { pilot(&stage, &options.to, 14.) } else { None };
         stage.showers.pass = true;
+        // Everybody sets off on a dry day. Showers may come after ten minutes.
+        stage.showers.wave_off();
         // Other weather each time.
         stage.drive.weather.hours += std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |t| (t.as_secs() % 2400) as f64 * 0.1);
-        window.set_title("Switchback");
+        window.set_title("Freeroam");
         let mut overlay = Overlay::new(&handle, config.format, &stage);
-        let mut kept = Choices::load(Path::new(FILE));
+        let mut kept = Choices::load(&kept_in("choices.txt"));
         if let Some(volume) = options.volume {
             (kept.volume, kept.muted) = (volume, volume == 0.);
         }
         overlay.panel.choices = kept;
         stage.choose(kept.truck);
         let hands = egui_winit::State::new(overlay.ctx.clone(), egui::ViewportId::ROOT, window.as_ref(), Some(window.scale_factor() as f32), None, None);
-        Ok(Self { window, surface, config, gpu: handle, stage, overlay, hands, pilot, sound, kept, last: Instant::now(), begun: Instant::now(), counted: (options.seconds > 0.).then(Default::default) })
+        Ok(Self { window, surface, config, gpu: handle, stage, overlay, hands, pilot, sound, kept, last: Instant::now(), begun: Instant::now(), profile: options.profile.then(Profile::default), counted: (options.seconds > 0.).then(Default::default) })
     }
 
     fn fit(&mut self) {
@@ -124,15 +163,22 @@ impl Shown {
         if input.used {
             self.pilot = None;
         }
-        match &mut self.pilot {
-            Some(p) if p.left() > 30. => self.stage.follow_road(p),
-            _ => self.stage.advance(dt.min(0.25), input),
+        let paused = self.overlay.panel.paused();
+        if paused {
+            // A pedal that was held when the menu opened is not still down when it closes.
+            input.clear();
+        } else {
+            match &mut self.pilot {
+                Some(p) if p.left() > 30. => self.stage.follow_road(p),
+                _ => self.stage.advance(dt.min(0.25), input),
+            }
         }
         let wish = input.wish(dt.min(0.1) as f32);
         if wish.go != glam::Vec3::ZERO || wish.yaw != 0. || wish.pitch != 0. {
             self.overlay.panel.flight = None;
         }
         self.stage.glide(wish, dt.min(0.1) as f32);
+        let advance = self.profile.as_ref().map(|_| self.last.elapsed().as_secs_f32() * 1000.);
         let picture = match self.surface.get_current_texture() {
             Ok(p) => p,
             Err(w::SurfaceError::Outdated | w::SurfaceError::Lost) => {
@@ -142,6 +188,7 @@ impl Shown {
             Err(w::SurfaceError::Timeout) => return Ok(()),
             Err(e) => return Err(e.into()),
         };
+        let acquired = self.profile.as_ref().map(|_| self.last.elapsed().as_secs_f32() * 1000.);
         let view = picture.texture.create_view(&Default::default());
         let raw = self.hands.take_egui_input(&self.window);
         let moved = self.stage.moved;
@@ -154,16 +201,25 @@ impl Shown {
             input.clear();
         }
         let choices = self.overlay.panel.choices;
-        self.sound.update(&self.stage.scene(input.handbrake(), dt.min(0.1) as f32), choices.loud());
+        if paused {
+            self.sound.pause();
+        } else {
+            self.sound.update(&self.stage.scene(input.handbrake(), dt.min(0.1) as f32), choices.loud());
+        }
         // A slider that is being dragged is only written down once it is let go.
         if choices != self.kept && !self.overlay.ctx.is_using_pointer() {
             self.kept = choices;
-            choices.save(Path::new(FILE));
+            choices.save(&kept_in("choices.txt"));
         }
         // The first pictures still fill caches.
         if let (Some([between, spent]), true) = (&mut self.counted, self.begun.elapsed().as_secs_f32() > 3.) {
             between.push(dt as f32 * 1000.);
             spent.push(self.last.elapsed().as_secs_f32() * 1000.);
+        }
+        if let (Some(profile), Some(a), Some(b)) = (&mut self.profile, advance, acquired) {
+            if moved == self.stage.moved && self.begun.elapsed().as_secs_f32() > 3. {
+                profile.record(dt, a, b - a, self.overlay.panel.encode_ms, &self.stage);
+            }
         }
         self.window.pre_present_notify();
         picture.present();
@@ -186,7 +242,7 @@ impl App {
         if ctx.input(|i| i.modifiers.mac_cmd) {
             return;
         }
-        if let KeyCode::BracketLeft | KeyCode::BracketRight = key {
+        if let (KeyCode::BracketLeft | KeyCode::BracketRight, false) = (key, shown.overlay.panel.paused()) {
             let by = if key == KeyCode::BracketLeft { -0.25 } else { 0.25 };
             shown.stage.hour = (shown.stage.hour + by).rem_euclid(24.);
             return;
@@ -287,6 +343,9 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let (DeviceEvent::MouseMotion { delta: (x, y) }, true, Some(shown)) = (event, self.looking, &mut self.shown) {
+            if shown.overlay.panel.paused() {
+                return;
+            }
             shown.overlay.panel.flight = None;
             let (x, y) = (x.clamp(-MOST, MOST) as f32 * TURN, y.clamp(-MOST, MOST) as f32 * TURN);
             match &mut shown.stage.fly {

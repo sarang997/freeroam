@@ -75,13 +75,25 @@ fn noise_at(p: vec2f, level: f32) -> vec4f { return textureSampleLevel(noise_map
 fn sun_tap(uv: vec2f, i: i32, depth: f32) -> f32 {
     return textureSampleCompareLevel(sun_map, sun_compare, uv, i, depth);
 }
-/// Nine taps that weigh a five by five square of texels smoothly.
+/// Smooth comparison filtering for the three shadow maps.
 fn sun_soft(q: vec3f, i: i32) -> f32 {
     let size = f32(textureDimensions(sun_map).x);
     let at = vec2f(q.x, -q.y) * 0.5 * size + 0.5 * size;
     let base = floor(at + 0.5);
     let s = at + 0.5 - base.x * vec2f(1., 0.) - base.y * vec2f(0., 1.);
     let b = (base - 0.5) / size;
+    // Keep the wide contact filter near the camera. For larger world-space
+    // texels reconstruct a 3x3 tent with four hardware comparison samples.
+    if i > 0 {
+        let w0 = vec2f(3.) - s;
+        let w1 = vec2f(1.) + s;
+        let lo = b + ((vec2f(2.) - s) / w0 - 1.) / size;
+        let hi = b + (s / w1 + 1.) / size;
+        return (w0.x * w0.y * sun_tap(lo, i, q.z)
+              + w0.x * w1.y * sun_tap(vec2f(lo.x, hi.y), i, q.z)
+              + w1.x * w0.y * sun_tap(vec2f(hi.x, lo.y), i, q.z)
+              + w1.x * w1.y * sun_tap(hi, i, q.z)) / 16.;
+    }
     let uw = vec3f(4. - 3. * s.x, 7., 1. + 3. * s.x);
     let u = vec3f((3. - 2. * s.x) / uw.x - 2., (3. + s.x) / uw.y, s.x / uw.z + 2.) / size;
     let vw = vec3f(4. - 3. * s.y, 7., 1. + 3. * s.y);

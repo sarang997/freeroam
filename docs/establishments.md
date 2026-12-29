@@ -1,6 +1,6 @@
 # Places beside the road
 
-Dhabas are the first of them. Petrol pumps, hotels, workshops, viewpoints and markets are meant to follow without another system. A place lives whether or not the player is there: it has hours, guests come and go, and vehicles from the ordinary traffic pull in.
+Dhabas use parking spaces. [Fuel stations](fuel.md) use through lanes for queues, refuelling and tanker deliveries. A place lives whether or not the player is there: it has hours, guests come and go, and vehicles from the ordinary traffic pull in.
 
 ## Who does what
 
@@ -81,9 +81,9 @@ Traffic, guests, lamps, sounds and the checks in the tests follow from the plan.
 ## Trying it out
 
 - F9 goes to the next dhaba.
-- `switchback --dhaba beas --hour 18` starts beside one. It takes a number from 1 to 4 or part of a name or kind.
-- `switchback dhabas --hours 13,19.3` takes pictures of all of them in `out/dhabas/now`.
-- `switchback visit --dhaba beas` follows one vehicle from its arrival on.
-- `switchback dhabas --time` measures what their life costs.
-- `switchback dhabas --time --yard --only restaurant` times the wide view of both wings. People toggle on and off. Parking stays active in both cases.
+- `freeroam --dhaba beas --hour 18` starts beside one. It takes a number from 1 to 4 or part of a name or kind.
+- `freeroam dhabas --hours 13,19.3` takes pictures of all of them in `out/dhabas/now`.
+- `freeroam visit --dhaba beas` follows one vehicle from its arrival on.
+- `freeroam dhabas --time` measures what their life costs.
+- `freeroam dhabas --time --yard --only restaurant` times the wide view of both wings. People toggle on and off. Parking stays active in both cases.
 - `cargo test --release -p sim --test hospitality` covers turnover, a player taking a bay, simultaneous releases and visitor behaviour.

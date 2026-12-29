@@ -1,4 +1,4 @@
-//! Keys and mouse, sampled once per simulation tick. Steering is smoothed inside the simulation.
+//! Keys and mouse, sampled once per simulation tick. Keys act like a progressive steering wheel before the physical rack.
 use crate::fly::Wish;
 use glam::Vec3;
 use sim::ControlInput;
@@ -69,6 +69,7 @@ fn drives(key: KeyCode) -> bool {
 pub struct Input {
     held: HashSet<KeyCode>,
     recover_ticks: u32,
+    wheel: f64,
     pub low_range: bool,
     /// The keys move the free camera, and the truck stands with its brake on.
     pub flying: bool,
@@ -102,6 +103,7 @@ impl Input {
     /// Nothing is held any more, after the window lost its keyboard or a menu opened.
     pub fn clear(&mut self) {
         self.held.clear();
+        self.wheel = 0.;
         self.recover_ticks = 0;
     }
 
@@ -121,7 +123,27 @@ impl Input {
         }
     }
 
-    pub fn sample(&self) -> ControlInput {
+    /// One fixed physics tick. Light taps make small corrections. A sustained
+    /// press still reaches full lock, including on a tight uphill switchback.
+    pub fn drive_tick(&mut self, speed: f32, recover: bool) -> ControlInput {
+        let mut c = self.sample();
+        if self.flying || recover {
+            self.wheel = 0.;
+            c.steer = 0.;
+            return c;
+        }
+        let pace = (f64::from(speed.abs()) / 20.).min(1.);
+        let returning = self.wheel * c.steer < 0. || c.steer == 0.;
+        let seconds = if returning { 0.20 } else { 0.53 + 0.16 * pace };
+        let step = sim::clock::STEP_SECONDS / seconds;
+        let target = if returning { 0. } else { c.steer };
+        self.wheel += (target - self.wheel).clamp(-step, step);
+        let fine = 0.36 + 0.27 * pace;
+        c.steer = self.wheel * (1. - fine + fine * self.wheel.abs());
+        c
+    }
+
+    fn sample(&self) -> ControlInput {
         if self.flying {
             return ControlInput { throttle: 0., brake: 0., steer: 0., handbrake: true, low_range: self.low_range };
         }
@@ -202,6 +224,35 @@ mod tests {
         assert_eq!(i.press(KeyCode::KeyE, false), None);
         i.flying = false;
         assert_eq!(i.press(KeyCode::KeyE, false), Some(Action::Engine));
+    }
+
+    #[test]
+    fn steering_builds_releases_and_reverses_without_a_snap() {
+        for speed in [0., 20., -4.] {
+            let mut i = Input::default();
+            i.press(KeyCode::KeyA, false);
+            let mut last = 0.;
+            for tick in 1..=45 {
+                let steer = i.drive_tick(speed, false).steer;
+                assert!((last..=last + 0.05).contains(&steer));
+                if tick == 6 { assert!(steer > 0.05 && steer < if speed == 20. { 0.08 } else { 0.15 }); }
+                last = steer;
+            }
+            assert_eq!(last, 1.);
+            i.release(KeyCode::KeyA);
+            i.press(KeyCode::ArrowRight, false);
+            assert!(i.drive_tick(speed, false).steer > 0.8);
+            for _ in 0..15 { i.drive_tick(speed, false); }
+            assert!(i.drive_tick(speed, false).steer < 0.);
+            i.release(KeyCode::ArrowRight);
+            for _ in 0..12 { i.drive_tick(speed, false); }
+            assert_eq!(i.drive_tick(speed, false).steer, 0.);
+            i.press(KeyCode::KeyD, false);
+            i.drive_tick(speed, false);
+            assert_eq!(i.drive_tick(speed, true).steer, 0.);
+            i.clear();
+            assert_eq!(i.drive_tick(speed, false).steer, 0.);
+        }
     }
 
     #[test]

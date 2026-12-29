@@ -1,4 +1,4 @@
-struct Part { x: vec4f, y: vec4f, z: vec4f, paint: vec4f, lamps: vec4f, more: vec4f }
+struct Part { x: vec4f, y: vec4f, z: vec4f, paint: vec4f, lamps: vec4f, more: vec4f, dents: array<vec4f, 2> }
 @group(1) @binding(0) var<storage, read> parts: array<Part>;
 @group(1) @binding(1) var atlas: texture_2d_array<f32>;
 
@@ -17,7 +17,7 @@ struct Out {
 }
 @vertex fn vertex(@location(0) p: vec3f, @location(1) n: vec4f, @location(2) uv: vec2f, @location(3) tint: vec4f, @location(4) material: u32, @builtin(instance_index) i: u32) -> Out {
     let m = parts[i];
-    var q = vec4f(p, 1.);
+    var q = vec4f(bent(p, m.dents), 1.);
     if m.more.z >= 8. {
         // The front foot lifts and the arms swing in opposition.
         let stride = sign(p.x) * m.more.w;
@@ -28,7 +28,8 @@ struct Out {
     let rel = vec3f(dot(m.x, q), dot(m.y, q), dot(m.z, q));
     // The fourth byte holds what rounding took from the other three.
     let extra = u32(i32(round(n.w * 127.)) & 255);
-    let fine = n.xyz + (vec3f(f32(extra & 7u) - 3.5, f32((extra >> 3u) & 7u) - 3.5, (f32(extra >> 6u) - 1.5) * 2.) / 8.) / 127.;
+    var fine = n.xyz + (vec3f(f32(extra & 7u) - 3.5, f32((extra >> 3u) & 7u) - 3.5, (f32(extra >> 6u) - 1.5) * 2.) / 8.) / 127.;
+    if m.dents[0].w != 0. { fine = bent_normal(p, fine, q.xyz, m.dents); }
     let normal = normalize(vec3f(dot(m.x.xyz, fine), dot(m.y.xyz, fine), dot(m.z.xyz, fine)));
     let b = vec4u(material & 255u, (material >> 8u) & 255u, (material >> 16u) & 255u, material >> 24u);
     return Out(f.clip_from_rel * vec4f(rel, 1.), rel, normal, uv, tint, p, vec2f(f32(b.x) / 255., select(f32(b.y) / 255., f32(b.y), b.z == 2u || b.z == 9u)), b.z, i);
@@ -113,6 +114,8 @@ fn shaded(v: Out) -> vec4f {
         s.glow = vec3f(0.16,0.1,0.04) * tread;
         s.rough = 0.93;
     }
+    if part.dents[0].w != 0. { s = scrape(s, v.own, part.dents[0], glass); }
+    if part.dents[1].w != 0. { s = scrape(s, v.own, part.dents[1], glass); }
     if f.ground.x > 0. { s = soaked(s, f.ground.x, film); }
     var colour = lit(s);
     let far = dot(v.rel, v.rel);

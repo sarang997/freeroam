@@ -266,8 +266,8 @@ impl Scene {
         let Some(plan) = plan else {
             // It lets the one in front know that it is there.
             v.asks = !front.fixed && ahead.gap < 16.0 + speed * 0.4;
-            if v.asks && nature.eager > 0.1 && v.held > 3.0 {
-                let patience = 11.0 - 5.0 * nature.eager + 5.0 * hash2(v.index as i32, self.tick, 957);
+            if v.asks && nature.eager > 0.1 && v.held > 5.0 {
+                let patience = 24.0 - 7.0 * nature.eager + 10.0 * hash2(v.index as i32, v.jumps as i32, 957);
                 warn(v, patience);
             }
             return;
@@ -277,7 +277,11 @@ impl Scene {
         v.held = 0.0;
         // What it waited behind no longer counts, or it would give up at once.
         v.set(f::WAIT, 0.0);
-        warn(v, 3.0);
+        // Routine passes usually need only an indicator. Warn a player or
+        // someone particularly close, and let impatient drivers signal more.
+        if front.guest || ahead.gap < 4. || hash2(v.index as i32, i as i32, 958) < nature.horn {
+            warn(v, 10.0);
+        }
     }
 
     /// Makes room for someone behind who wants past.
@@ -493,7 +497,13 @@ impl Scene {
             return false;
         }
         if o.guest {
-            return self.make_way(v, gap, o);
+            if self.make_way(v, gap, o) {
+                return true;
+            }
+            // Half out with somebody close behind, there is no backing up in one go. While nobody comes it shuffles round.
+            if !v.passing || v.pass.back || v.reverse > 0.0 || v.shunt == 0.0 && v.waiting() < 7.0 || self.oncoming(v, 45.0, 0.0) < 45.0 {
+                return false;
+            }
         }
         let line = &self.land.roads[v.road];
         let i = sample_at(line, v.along);

@@ -112,6 +112,7 @@ impl RoadUser {
 
     /// Whether its engine is off.
     pub fn silent(&self) -> bool {
+        if self.service.is_some_and(|s|s.elapsed>0.5 && !s.depart){return true}
         self.parked()
             && self
                 .halt
@@ -215,6 +216,7 @@ impl RoadTraffic {
         );
         let (out, visit) = b.target(f64::from(line.paved[i]), v, true);
         v.out = out;
+        v.fuel=crate::fuel::Tank::new(v.name,0.32+luck*0.63);
         v.shunt = 0.;
         v.reverse = 0.;
         v.broken = false;
@@ -360,7 +362,7 @@ impl Scene {
 
     /// Thinks about a place that comes up. Whoever fancies it reserves a space.
     pub(super) fn calls(&self, v: &mut RoadUser, line: &RoadLine) -> bool {
-        if self.berths.is_empty() || v.leaves() || v.passing || v.turn.is_some() {
+        if v.service.is_some() || self.berths.is_empty() || v.leaves() || v.passing || v.turn.is_some() {
             return false;
         }
         let (way, speed) = (v.way(), v.speed());

@@ -200,7 +200,7 @@ pub fn portraits(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
 }
 
 /// The same places at the same hours every time, to compare how they look. Nobody else is on the road.
-const LOOKS: [(&str, &str, f32); 26] = [
+const LOOKS: [(&str, &str, f32); 30] = [
     ("kullu_town", "Kullu", 10.),
     ("kullu_town_late", "Kullu", 16.6),
     ("manali_town", "Manali", 9.),
@@ -221,6 +221,10 @@ const LOOKS: [(&str, &str, f32); 26] = [
     ("ridges_2200", "^Rohtang La", 22.),
     ("air_kullu", "^Kullu", 10.),
     ("winter_sunrise", "*", 0.),
+    ("grove_naggar", "^Naggar", 10.),
+    ("grove_patlikuhal", "^Patlikuhal", 9.),
+    ("grove_manali", "^Manali", 17.3),
+    ("grove_narkanda", "^Narkanda", 11.),
     ("bridge_koksar", "=rohtang 1768 45", 11.0),
     ("bridge_koksar_far", "=rohtang 1768 330", 11.0),
     ("bridge_aut", "=trunk 12655 40", 11.0),
@@ -305,7 +309,10 @@ const NIGHTS: [(&str, &str, f32, f32, f32); 18] = [
 
 /// Views of houses, in the same way. `%` looks from low above the roofs, and `=` from the eyes of somebody on the road,
 /// toward the houses beside it.
-const TOWNS: [(&str, &str, f32, f32, f32); 22] = [
+const TOWNS: [(&str, &str, f32, f32, f32); 25] = [
+    ("grove_winter", "^Kullu", 17.2, 0.4, 1700.),
+    ("grove_low", "%Patlikuhal", 10., 0.3, 3900.),
+    ("grove_deep", "%Narkanda", 11., 0.3, 3900.),
     ("manali_street", "=Manali", 10., 0.3, 3900.),
     ("manali_drive", "Manali", 10., 0.3, 3900.),
     ("manali_low", "%Manali", 10., 0.3, 3900.),
@@ -649,8 +656,13 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
         Type(&'static str),
     }
     use Do::{Key, Press, Type};
-    let steps: [(&str, &[Do], u32); 21] = [
+    let steps: [(&str, &[Do], u32); 26] = [
         ("drive", &[], 40),
+        ("paused", &[Key(K::Escape), Key(K::KeyM), Key(K::Digit1)], 40),
+        ("controls", &[Press("Controls")], 40),
+        ("back", &[Key(K::Escape)], 10),
+        ("resumed", &[Key(K::Escape)], 40),
+        ("menu", &[Press("Menu   Esc"), Press("Resume")], 40),
         ("light", &[Press("Light   F2"), Press("Stats   I")], 60),
         ("picture", &[Press("Exposure"), Press("Ambient light"), Press("Contrast"), Press("Saturation"), Press("Warmth"), Press("Automatic eye")], 40),
         ("reset", &[Press("Reset picture")], 90),
@@ -707,10 +719,25 @@ pub fn panels(from: &str, to: &str, hour: f32) -> anyhow::Result<()> {
             run(&mut overlay, &mut stage, vec![]);
         }
         anyhow::ensure!(name == "search" || !overlay.ctx.wants_keyboard_input(), "the search field still takes the keys after {name}");
+        anyhow::ensure!(overlay.panel.paused() == matches!(name, "paused" | "controls" | "back"), "the menu is wrong after {name}");
         for _ in 0..frames {
-            stage.advance(1. / 60., &mut Input::default());
-            stage.glide(Wish::default(), 1. / 60.);
+            if !overlay.panel.paused() {
+                stage.advance(1. / 60., &mut Input::default());
+                stage.glide(Wish::default(), 1. / 60.);
+            }
             run(&mut overlay, &mut stage, vec![]);
+        }
+        if overlay.panel.paused() {
+            let still = shot.read(&handle.device, &handle.queue)?;
+            for _ in 0..30 {
+                run(&mut overlay, &mut stage, vec![]);
+            }
+            let (now, before) = (shot.read(&handle.device, &handle.queue)?, still);
+            let most = now.iter().zip(&before).map(|(a, b)| a.abs_diff(*b)).max();
+            let moved = now.iter().zip(&before).filter(|(a, b)| a.abs_diff(**b) > 6).count();
+            println!("{name}: behind the menu {moved} of {} values changed, by {most:?} at most", now.len());
+            anyhow::ensure!(moved * 1000 < now.len(), "the picture moves behind the menu");
+            anyhow::ensure!(stage.fly.is_none(), "a key reached the game behind the menu");
         }
         shot.save(&handle, Path::new(&format!("out/preview/panel_{name}.png")))?;
         let eye = stage.fly.as_ref().map(|f| f.eye.as_ivec3());
@@ -1028,6 +1055,177 @@ pub fn through(folder: &str, only: &str, hour: f32) -> anyhow::Result<()> {
         }
         anyhow::ensure!(low > 0., "the truck left the road in tunnel {k}");
         println!("tunnel {k}: {:.0} m, through in {:.0} s, graphics outside {:.2} ms, inside {:.2} ms, most {:.2} ms", a.long, tick as f32 / 60., share(&mut open, 0.5), share(&mut under, 0.5), share(&mut open, 1.).max(share(&mut under, 1.)));
+    }
+    Ok(())
+}
+
+/// A repeatable forecourt view, first at opening and then during a delivery.
+pub fn stations(folder: &str, hour: f32) -> anyhow::Result<()> {
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let handle = Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone(), name: gpu.name.clone() };
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), "Kullu", "Manali", hour)?;
+    stage.next_station();
+    stage.renderer.measure_every(1);
+    let here = stage.drive.at();
+    let (id, &a) = stage.drive.land.stations.iter().enumerate().min_by_key(|(_, a)| (a.x - here.x).hypot(a.z - here.z) as u32).unwrap();
+    println!("Forecourt {id} {a:?}");
+    let shot = Capture::new(&handle.device, [1920, 1080]);
+    std::fs::create_dir_all(folder)?;
+    let at = |u, d, h| {
+        let p = a.at(u, d);
+        glam::DVec3::new(p.x, p.y + h, p.z)
+    };
+    for (name, ticks, eye) in [("approach", 150, at(-16., -10., 6.)), ("delivery", 3600, at(13., -3., 3.)), ("turnout", 135, at(-12., -31., 23.))] {
+        let mut times = Vec::new();
+        for i in 0..ticks {
+            stage.roll(1. / 60., sim::ControlInput { handbrake: true, ..sim::NEUTRAL_INPUT });
+            if ticks - i <= 135 {
+                stage.look_at(eye, at(0., 8., 2.1));
+                stage.draw(&shot.view, shot.size, 1. / 60.);
+                handle.device.poll(wgpu::Maintain::Wait);
+                if ticks - i <= 90 {
+                    times.extend(stage.renderer.times().map(|t| t.total));
+                }
+            }
+        }
+        println!("{name} scene GPU p50 {:.2} ms p95 {:.2} ms", share(&mut times, 0.5), share(&mut times, 0.95));
+        shot.save(&handle, &Path::new(folder).join(format!("{name}.png")))?;
+    }
+    // Park in a free lane and click through a real sale in the driving HUD.
+    use egui::{Event, PointerButton};
+    // Customers can arrive from either end. Wait until the bay actually clears.
+    let vacant = |stage: &Stage| !stage.drive.flow.as_ref().unwrap().vehicles.iter().any(|v| {
+        let (u, d) = a.local(v.being.x, v.being.z);
+        v.here && (d - a.lane(1)).abs() < 2.5 && u.abs() < 5. + v.kind.length * 0.5
+    });
+    for _ in 0..60 * 120 {
+        if vacant(&stage) { break; }
+        stage.roll(1. / 60., sim::ControlInput { handbrake: true, ..sim::NEUTRAL_INPUT });
+    }
+    anyhow::ensure!(vacant(&stage), "pump lane still occupied");
+    let p = a.at(0., a.lane(1));
+    let sim::SimWorld { trucks, map, physics, origin, .. } = &mut stage.drive.sim;
+    trucks[0].place_at(map, physics, world::SpawnPad { x: p.x - origin.0, z: p.z - origin.1, yaw: a.hx.atan2(a.hz) });
+    stage.drive.cabin.engine = crate::cabin::Engine::Off;
+    for _ in 0..120 {
+        stage.roll(1. / 60., sim::NEUTRAL_INPUT);
+    }
+    stage.toggle_fly();
+    let mut overlay = crate::overlay::Overlay::new(&handle, CAPTURE, &stage);
+    let mut frame = |events| {
+        stage.roll(1. / 60., sim::NEUTRAL_INPUT);
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920., 1080.))), events, ..Default::default() };
+        overlay.frame(&handle, &mut stage, raw, &shot.view, &crate::panel::Info { dt: 1. / 60., chip: &handle.name, size: shot.size, low_range: false });
+        handle.device.poll(wgpu::Maintain::Wait);
+        overlay.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("10 L")))
+    };
+    for _ in 0..45 {
+        frame(vec![]);
+    }
+    shot.save(&handle, &Path::new(folder).join("pump.png"))?;
+    let pos = frame(vec![]).ok_or_else(|| anyhow::anyhow!("no pump controls"))?.center();
+    frame(vec![Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        frame(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() }]);
+    }
+    for (name, ticks) in [("filling", 320), ("receipt", 370)] {
+        for _ in 0..ticks {
+            stage.roll(1. / 60., sim::NEUTRAL_INPUT);
+        }
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920., 1080.))), ..Default::default() };
+        for _ in 0..6 {
+            overlay.frame(
+                &handle,
+                &mut stage,
+                raw.clone(),
+                &shot.view,
+                &crate::panel::Info { dt: 1. / 60., chip: &handle.name, size: shot.size, low_range: false },
+            );
+            handle.device.poll(wgpu::Maintain::Wait);
+        }
+        shot.save(&handle, &Path::new(folder).join(format!("{name}.png")))?;
+    }
+    anyhow::ensure!(stage.drive.flow.as_ref().and_then(|f| f.fuel.sale).is_some_and(|s| s.done && (s.filled - 10.).abs() < 0.001), "sale not completed");
+    Ok(())
+}
+
+/// Reproduce a departure after letting the real traffic simulation run at the pumps.
+/// --hide-traffic toggles drawing only. Keep the same vehicles, controls and collisions.
+pub fn departure(hour: f32, wait: f32, hide: bool) -> anyhow::Result<()> {
+    let gpu = Gpu::new(&Gpu::instance(), None)?;
+    let device = gpu.device.clone();
+    let mut stage = Stage::new(gpu, CAPTURE, Settings::default(), "Kullu", "Manali", hour)?;
+    stage.next_station();
+    stage.traffic_shown = !hide;
+    stage.renderer.measure_every(1);
+    let here = stage.drive.at();
+    let land = stage.drive.land.clone();
+    let a = *land.stations.iter().min_by_key(|a| (a.x - here.x).hypot(a.z - here.z) as u32).unwrap();
+    let shot = Capture::new(&device, [1920, 1080]);
+    let p = a.at(0., a.lane(1));
+    let sim::SimWorld { trucks, map, physics, origin, .. } = &mut stage.drive.sim;
+    trucks[0].place_at(map, physics, world::SpawnPad { x: p.x - origin.0, z: p.z - origin.1, yaw: a.hx.atan2(a.hz) });
+    stage.drive.cabin.engine = crate::cabin::Engine::Off;
+    let dt = 1. / 60.;
+    for _ in 0..(wait * 60.) as usize {
+        stage.roll(dt, sim::NEUTRAL_INPUT);
+    }
+    let net = world::RoadNet::new(&land);
+    let mut frames = Vec::new();
+    let mut gpu = Vec::new();
+    let mut cpu = Vec::new();
+    let mut sim = Vec::new();
+    let mut last = None;
+    let mut previous = None;
+    for i in 0..1020 {
+        if i == 120 {
+            stage.drive.cabin.engine = crate::cabin::Engine::Running;
+        }
+        let at = stage.drive.at();
+        let (u, d) = a.local(at.x, at.z);
+        let forward = u + 6. + 0.4 * stage.drive.speed() as f64;
+        let t = ((forward - 6.) / 27.).clamp(0., 1.);
+        let edge = a.paved + a.lane(1);
+        let target = net.spot(a.road, a.s + forward * f64::from(a.way), f64::from(a.way) * (edge + (1.85 - edge) * t * t * (3. - 2. * t)));
+        let aim = stage.drive.turn().inverse() * glam::Vec3::new((target.x - at.x) as f32, 0., (target.z - at.z) as f32);
+        let steer = (5.3 * aim.x / aim.length_squared().max(1.)).atan() / 0.53;
+        let throttle = ((if u < 28. { 6.5 } else { 13. }) - stage.drive.speed()).clamp(0., 1.);
+        let start = Instant::now();
+        stage.roll(dt, sim::ControlInput { throttle: throttle.into(), steer: steer.clamp(-1., 1.).into(), ..sim::NEUTRAL_INPUT });
+        sim.push(start.elapsed().as_secs_f32() * 1000.);
+        stage.draw(&shot.view, shot.size, dt);
+        cpu.push(start.elapsed().as_secs_f32() * 1000.);
+        let index = stage.renderer.core.queue.submit([]);
+        if let Some(old) = previous.replace(index) {
+            device.poll(wgpu::Maintain::WaitForSubmissionIndex(old));
+        }
+        frames.push(start.elapsed().as_secs_f32() * 1000.);
+        if let Some(times) = stage.renderer.times().filter(|s| Some(s.frame) != last) {
+            last = Some(times.frame);
+            gpu.push(times.total);
+        }
+        if i % 60 == 59 {
+            println!(
+                "t {} u {u:.1} d {d:.1} speed {:.1} cars {:?} frame {:.2}/{:.2}/{:.2} gpu {:.2}/{:.2} cpu {:.2}/{:.2} sim {:.2}/{:.2} late {}",
+                i / 60,
+                stage.drive.speed(),
+                stage.vehicles(),
+                share(&mut frames, 0.5),
+                share(&mut frames, 0.95),
+                share(&mut frames, 1.),
+                share(&mut gpu, 0.5),
+                share(&mut gpu, 0.95),
+                share(&mut cpu, 0.95),
+                share(&mut cpu, 1.),
+                share(&mut sim, 0.95),
+                share(&mut sim, 1.),
+                stage.missing()
+            );
+            frames.clear();
+            gpu.clear();
+            cpu.clear();
+            sim.clear();
+        }
     }
     Ok(())
 }

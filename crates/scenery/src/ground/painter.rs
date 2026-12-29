@@ -13,7 +13,7 @@ mod c {
         ($($name:ident = $r:literal, $g:literal, $b:literal;)*) => { $(pub const $name: Rgb = [$r as f64, $g as f64, $b as f64];)* };
     }
     colours! {
-        NEEDLES = 104, 84, 56; LEAF_LITTER = 98, 88, 54; PINES = 66, 80, 40; CEDARS = 40, 56, 38; BROADLEAF = 72, 90, 44; BIRCH = 96, 104, 62; BLOOM = 176, 166, 150;
+        NEEDLES = 104, 84, 56; LEAF_LITTER = 98, 88, 54; PINES = 66, 80, 40; CEDARS = 40, 56, 38; BROADLEAF = 72, 90, 44; BIRCH = 96, 104, 62;
         SCRUB = 116, 112, 68; PLAINS_GRASS = 128, 128, 72; HILL_GRASS = 112, 126, 62; MEADOW = 138, 146, 80; DRY_GRASS = 156, 136, 92;
         SOIL = 138, 110, 78; DARK_SOIL = 112, 88, 62; WHEAT = 86, 118, 42; RIPENING = 142, 144, 66; MUSTARD = 206, 180, 42; CANE = 118, 142, 64; STUBBLE = 180, 158, 104; BUND = 122, 118, 70;
         TOWN = 134, 124, 108; ROOF = 178, 172, 162; TIN = 120, 142, 152; RUST = 150, 96, 70;
@@ -180,13 +180,13 @@ fn paint_with(land: &Land, s: &Survey, Brush { far, lines, growing }: Brush, p: 
                     }
                 }
                 Cover::Orchard => {
-                    // Mown grass under rows of apple trees, white with blossom in spring.
+                    // Mown grass under apple trees in leaf.
                     m.0 = c::HILL_GRASS;
                     m.to(c::LEAF_LITTER, 0.2);
                     soil = 0.2;
                     dense = 0.95;
                     if far > 0.0 {
-                        m.to(if small > 0.45 { c::BLOOM } else { c::BROADLEAF }, far * 0.62);
+                        m.to(c::BROADLEAF, far * (0.2 + small * 0.45));
                     }
                 }
                 Cover::Shrub => {

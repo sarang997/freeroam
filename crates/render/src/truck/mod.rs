@@ -23,6 +23,7 @@ pub struct Pose {
     /// 0 to 1.
     pub dust: f32,
     pub paint: Vec3,
+    pub dents: [[f32; 4]; 2],
 }
 
 const PARTS: usize = 17;
@@ -38,6 +39,7 @@ struct Truck {
     lamps: Vec4,
     /// Indicators on the left and right.
     amber: Vec4,
+    dents: [[f32; 4]; 2],
 }
 
 pub struct TruckLayer {
@@ -55,7 +57,8 @@ pub struct TruckLayer {
 impl TruckLayer {
     pub fn new(core: &Core) -> anyhow::Result<Self> {
         let truck = scenery::models::Truck::load()?;
-        let meshes = truck.parts().map(|(_, m)| m.clone());
+        let mut meshes: Vec<_> = truck.parts().into_iter().map(|(_, m)| m.clone()).collect();
+        for i in 0..3 { meshes.push(crate::crumple::panels(&meshes[i])); }
         let (vertices, indices, shapes) = pool(&core.device, "truck", &meshes);
         let occlusion = array_texture(&core.device, &core.queue, "truck occlusion", &truck.occlusion, Mips::Average);
         let d = &core.device;
@@ -82,7 +85,7 @@ impl TruckLayer {
             layout: &layout,
             entries: &[w::BindGroupEntry { binding: 0, resource: data.as_entire_binding() }, w::BindGroupEntry { binding: 1, resource: w::BindingResource::TextureView(&occlusion) }],
         });
-        let shader = core.shader("truck", &[include_str!("truck.wgsl")]);
+        let shader = core.shader("truck", &[include_str!("../crumple.wgsl"), include_str!("truck.wgsl")]);
         let make = |kind, fragment| core.pipeline(&Paint { groups: &[&layout], buffers: &[VERTEX], fragment, ..Paint::new("truck", &shader, kind) });
         Ok(Self {
             solid: make(Kind::Opaque, Some("fragment")),
@@ -126,7 +129,8 @@ impl TruckLayer {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), w::IndexFormat::Uint32);
         for (shape, parts) in list {
-            let s = self.shapes[*shape];
+            let bent = *shape < 3 && self.pose.is_some_and(|p| p.dents[0][3] != 0.);
+            let s = self.shapes[if bent { self.shapes.len() - 3 + *shape } else { *shape }];
             pass.draw_indexed(s.first..s.first + s.count, s.base, parts.clone());
         }
     }
@@ -180,6 +184,7 @@ impl Layer for TruckLayer {
                 if p.reversing { 2. } else { 0.02 },
                 glass * 4. + p.high * (2.5 + view.night * 4.),
             ),
+            dents: p.dents,
             amber: Vec4::new(glass + p.amber[0] * 4.2, glass + p.amber[1] * 4.2, 0., 0.),
         };
         core.queue.write_buffer(&self.data, 0, bytemuck::bytes_of(&truck));
@@ -204,7 +209,7 @@ mod tests {
 
     fn pose(wheels: [[f32; 3]; 4]) -> Pose {
         let places = [[0.81, 1.3], [-0.81, 1.3], [0.81, -1.3], [-0.81, -1.3]];
-        Pose { at: DVec3::ZERO, turn: Quat::IDENTITY, wheels, places, braking: false, reversing: false, low: 0., high: 0., amber: [0.; 2], dust: 0., paint: Vec3::ONE }
+        Pose { at: DVec3::ZERO, turn: Quat::IDENTITY, wheels, places, braking: false, reversing: false, low: 0., high: 0., amber: [0.; 2], dust: 0., paint: Vec3::ONE, dents: [[0.; 4]; 2] }
     }
 
     #[test]

@@ -45,10 +45,10 @@ The sun follows an east–west arc so precomputed ridge angles can approximate t
 Build with `scripts/macos.sh`. Run the following from the repository root in separate trials. Keep the window visible. The dedicated profiling run ignores camera input and targets 60 Hz even if focus changes. Escape cancels the run.
 
 ```sh
-SWITCHBACK_PROFILE_FLIGHT=1 "out/Switchback Atlas.app/Contents/MacOS/Switchback" --full-hd
-target/release/switchback-native --bench 1800
-target/release/switchback-native --bench 1800 --size 1920x1080
-SWITCHBACK_SMOKE_DIR=out/smoke "out/Switchback Atlas.app/Contents/MacOS/Switchback"
+FREEROAM_PROFILE_FLIGHT=1 "out/Himachal Atlas.app/Contents/MacOS/Freeroam" --full-hd
+target/release/himachal-atlas --bench 1800
+target/release/himachal-atlas --bench 1800 --size 1920x1080
+FREEROAM_SMOKE_DIR=out/smoke "out/Himachal Atlas.app/Contents/MacOS/Freeroam"
 ```
 
 **Desktop pacing.** After 60 warmup frames, the window runs the 85-second Kullu–Manali flight with the normal interface. It prints the intervals between completed application frames, including surface backpressure, then exits. They measure application pacing rather than physical display scanout. Check the unfocused count and reject interrupted runs.

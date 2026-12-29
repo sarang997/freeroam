@@ -1,5 +1,5 @@
-//! Switchback: a drive through Himachal. `switchback` opens the window, `switchback tour` drives by itself and measures,
-//! and `switchback film` shoots a short film.
+//! Freeroam: a drive through Himachal. `freeroam` opens the window, `freeroam tour` drives by itself and measures,
+//! and `freeroam film` shoots a short film.
 mod cabin;
 mod camera;
 mod choices;
@@ -16,12 +16,15 @@ mod stage;
 mod tour;
 mod window;
 
+use std::path::{Path, PathBuf};
+
 pub struct Options {
     from: String,
     to: String,
     hour: f32,
     /// Lets the test driver drive until a key is pressed.
     watch: bool,
+    profile: bool,
     winter_ridge: bool,
     /// Starts beside a dhaba instead: its number, or part of its name.
     dhaba: Option<String>,
@@ -31,11 +34,25 @@ pub struct Options {
     volume: Option<f32>,
 }
 
+/// Where a file goes that the game keeps between drives. An app from the Finder starts at the root of the disk, where it
+/// may not write, so it has a folder in the Library.
+pub fn kept_in(name: &str) -> PathBuf {
+    let bundled = std::env::current_exe().is_ok_and(|exe| exe.ancestors().any(|p| p.extension().is_some_and(|e| e == "app")));
+    let home = std::env::var_os("HOME").filter(|_| bundled);
+    home.map_or_else(|| PathBuf::from("out/cache"), |home| Path::new(&home).join("Library/Application Support/Freeroam")).join(name)
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let text = |name: &str, usual: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| usual.to_owned());
     let number = |name: &str, usual: &str| text(name, usual).parse::<f32>().map_err(|_| anyhow::anyhow!("{name} needs a number"));
     let (from, to, hour) = (text("--from", "Kullu"), text("--to", "Manali"), number("--hour", "9.3")?);
+    if args.first().is_some_and(|a| a == "departure") {
+        return tour::departure(hour, number("--wait", "120")?, args.iter().any(|a| a == "--hide-traffic"));
+    }
+    if args.first().is_some_and(|a| a == "stations") {
+        return tour::stations(&text("--folder", "out/stations"), hour);
+    }
     if args.first().is_some_and(|a| a == "tour") {
         let size = [number("--width", "1920")? as u32, number("--height", "1080")? as u32];
         return tour::run(&tour::Tour { from, to, hour, seconds: number("--seconds", "40")?, every: number("--every", "0")?, size, compare: args.iter().any(|a| a == "--compare"), empty: args.iter().any(|a| a == "--empty"), air: args.iter().any(|a| a == "--air"), burst: text("--burst", ""), climb: number("--climb", "300")? as u32, rain: number("--rain", "0")? });
@@ -81,5 +98,5 @@ fn main() -> anyhow::Result<()> {
         let size = [number("--width", "2560")? as u32, number("--height", "1440")? as u32];
         return film::shoot(&text("--folder", "out/film"), &text("--only", ""), size, args.iter().any(|a| a == "--stills"));
     }
-    window::run(Options { from, to, hour, watch: args.iter().any(|a| a == "--watch"), dhaba: Some(text("--dhaba", "")).filter(|d| !d.is_empty()), winter_ridge: args.iter().any(|a| a == "--winter-ridge"), seconds: number("--seconds", "0")?, volume: number("--volume", "-1").ok().filter(|v| *v >= 0.) })
+    window::run(Options { from, to, hour, profile: args.iter().any(|a| a == "--profile"), watch: args.iter().any(|a| a == "--watch"), dhaba: Some(text("--dhaba", "")).filter(|d| !d.is_empty()), winter_ridge: args.iter().any(|a| a == "--winter-ridge"), seconds: number("--seconds", "0")?, volume: number("--volume", "-1").ok().filter(|v| *v >= 0.) })
 }

@@ -344,7 +344,7 @@ pub fn pressed(ctx: &Context, key: Key) -> bool {
 pub fn wordmark(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(INNER, 32.0), Sense::hover());
     mark(ui.painter(), Rect::from_min_size(rect.min + vec2(0.0, 2.0), vec2(28.0, 28.0)), MARIGOLD);
-    ui.painter().text(rect.min + vec2(40.0, 16.0), Align2::LEFT_CENTER, "Switchback", strong(28.0), SNOW);
+    ui.painter().text(rect.min + vec2(40.0, 16.0), Align2::LEFT_CENTER, "Freeroam", strong(28.0), SNOW);
 }
 
 pub fn chevron_down(ui: &Ui, at: egui::Pos2, open: bool) {

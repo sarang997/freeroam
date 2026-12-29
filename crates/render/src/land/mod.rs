@@ -95,6 +95,7 @@ pub struct LandLayer {
     stone: w::BindGroup,
     leaf: w::RenderPipeline,
     card: w::RenderPipeline,
+    woodland: w::RenderPipeline,
     rock: w::RenderPipeline,
     block: w::RenderPipeline,
     shade_leaf: w::RenderPipeline,
@@ -205,7 +206,7 @@ impl LandLayer {
             let trees = (0..plants.len()).map(|s| Family {
                 centre: 0.5,
                 radius: 0.5f32.hypot(form_of(s).0.aspect()) * 1.1,
-                levels: vec![Level { shape: shapes[s * 2], until: 2.6 }, Level { shape: shapes[s * 2 + 1], until: 7.5 }, // Trees go on until the woods take over.
+                levels: vec![Level { shape: shapes[s * 2], until: 3.25 }, Level { shape: shapes[s * 2 + 1], until: 9.0 }, // Trees go on until the woods take over.
                     Level { shape: card, until: if form_of(s).0 == Model::Shrub { 78. } else { 1e6 } }],
                 casts: [Some(1), Some(1), Some(2)],
             });
@@ -217,7 +218,7 @@ impl LandLayer {
             });
             trees.chain(stones).collect()
         });
-        field.span = Span { far: HANDOVER, ..Span::default() };
+        field.span = Span { far: HANDOVER, transition: [0.38, 0.08], ..Span::default() };
         let mut woods = InstanceField::new(core, "woods", 1_800_000, &meshes[plants.len() * 2..=plants.len() * 2], |shapes| {
             let of = |s: usize| Family { centre: 0.5, radius: 0.5f32.hypot(form_of(s).0.aspect()) * 1.1, levels: vec![Level { shape: shapes[0], until: 1e6 }], casts: [None; 3] };
             (0..plants.len()).map(of).collect()
@@ -263,6 +264,7 @@ impl LandLayer {
         Self {
             leaf: make(&green, &layout, &field, Kind::Cutout, "leaf_vertex", Some("leaf_fragment"), None),
             card: make(&green, &layout, &field, Kind::Cutout, "card_vertex", Some("card_fragment"), None),
+            woodland: make(&green, &layout, &woods, Kind::Cutout, "woodland_vertex", Some("woodland_fragment"), None),
             shade_leaf: make(&green, &layout, &field, Kind::Shadow, "leaf_vertex", Some("leaf_shadow"), None),
             shade_card: make(&green, &layout, &field, Kind::Shadow, "card_shadow_vertex", Some("card_shadow"), None),
             rock: make(&solid, &stone_layout, &field, Kind::Opaque, "rock_vertex", Some("rock_fragment"), back),
@@ -391,6 +393,7 @@ impl Layer for LandLayer {
         self.plants.draw_all(pass, 0, |f, l| f < SHAPES && l < 2);
         pass.set_pipeline(&self.card);
         self.plants.draw_all(pass, 0, |f, l| f < SHAPES && l == 2);
+        pass.set_pipeline(&self.woodland);
         self.woods.bind(pass);
         self.woods.draw_all(pass, 0, |_, _| true);
     }

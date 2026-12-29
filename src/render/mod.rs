@@ -39,7 +39,7 @@ impl Gpu {
             w::Features::POLYGON_MODE_LINE | (adapter.features() & w::Features::TIMESTAMP_QUERY);
         let (device, queue) = pollster::block_on(adapter.request_device(
             &w::DeviceDescriptor {
-                label: Some("Switchback"),
+                label: Some("Freeroam"),
                 required_features,
                 ..Default::default()
             },

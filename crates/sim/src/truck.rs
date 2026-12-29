@@ -2,7 +2,7 @@
 
 use crate::clock::STEP_SECONDS;
 use crate::controls::{sanitize_input, ControlInput};
-use crate::drivetrain::{choose_gear, lock_torque, overall_ratio, step_engine};
+use crate::drivetrain::{available_torque, choose_gear, lock_torque, overall_ratio, step_engine};
 use crate::ground::{group, groups, surface_of_collider, GroundHit, GroundQuery};
 use crate::journey::weather::RoadFeel;
 use crate::math::{approach, clamp, cross, dot, length, minus, multiply_quat, plus, rotate, sign, times, yaw_of, yaw_quat};
@@ -12,7 +12,7 @@ use crate::tuning::{CHASSIS_BOXES, STATIC_LENGTH, TUNING, WHEEL_GUARD, WHEEL_POS
 use crate::tyre::{step_tyre, TyrePatch};
 use rapier3d::prelude::{ColliderBuilder, ColliderHandle, MassProperties, RigidBodyBuilder, RigidBodyHandle};
 use std::f64::consts::PI;
-use world::{lerp, GameMap, Quat, SpawnPad, Surface, SurfaceId, Vec3, SURFACES};
+use world::{lerp, GameMap, Quat, SpawnPad, Surface, SurfaceId, SurfaceProperties, Vec3, SURFACES};
 
 #[derive(Clone, Copy, Debug)]
 pub struct WheelState {
@@ -175,6 +175,7 @@ pub struct Truck {
     /// Whether the engine turns. Without it the pedals only brake and the wheels roll freely. It is no part of the state
     /// that is captured and restored.
     pub running: bool,
+    pub fuel: crate::fuel::Tank,
     s: TruckState,
     corners: [Corner; 4],
 }
@@ -217,7 +218,7 @@ impl Truck {
             sink: 0.0,
             point: Vec3::ZERO,
         };
-        let mut truck = Self { id: id.to_owned(), body, wheels: [wheel; 4], braking: false, running: true, s: [0.0; TRUCK_STATE_SIZE], corners: [CORNER; 4] };
+        let mut truck = Self { id: id.to_owned(), body, wheels: [wheel; 4], braking: false, running: true, fuel: crate::fuel::Tank::new(crate::VehicleName::Jeep,0.48), s: [0.0; TRUCK_STATE_SIZE], corners: [CORNER; 4] };
         truck.set_safe(spawn);
         truck.place_at(map, physics, spawn);
         truck
@@ -379,7 +380,7 @@ impl Truck {
             mean += c.omega / 4.0;
         }
 
-        self.shift(mean, speed);
+        self.shift(mean, speed, nose.y);
         let low_range = self.is_low_range();
         let ratio = overall_ratio(self.gear_index(), direction, low_range);
         let throttle = if self.braking || !self.running { 0.0 } else { self.at(x::THROTTLE) };
@@ -400,20 +401,29 @@ impl Truck {
         let s = &TUNING.suspension;
         let brakes = &TUNING.brakes;
         let holding = speed.abs() < 0.6;
+        // Low range locks the differentials and lets go of the anti-roll bars.
+        let crawl = &TUNING.crawl;
         let gearbox = &TUNING.transmission;
+        let (centre_lock, front_diff, rear_diff, bars) =
+            if low_range { (&crawl.centre_lock, &crawl.front_diff, &crawl.rear_diff, crawl.bars) } else { (&gearbox.centre_lock, &gearbox.front_diff, &gearbox.rear_diff, 1.0) };
+        let steady = if low_range { self.steadied(&input, speed, nose.y) } else { 0.0 };
         let brake_pedal_now = self.at(x::BRAKE);
-        let grounds = self.wheels.map(|wheel| &SURFACES[wheel.surface as usize]);
+        let grounds = self.wheels.map(|wheel| {
+            let kind = wheel.surface as usize;
+            SurfaceProperties { grip: SURFACES[kind].grip * TUNING.tyre.tread[kind], ..SURFACES[kind] }
+        });
         let corners = &mut self.corners;
 
         for _ in 0..SUBSTEPS {
             let omega = corners.map(|c| c.omega);
             let front = (omega[0] + omega[1]) / 2.0;
             let rear = (omega[2] + omega[3]) / 2.0;
-            let drive = step_engine(engine_speed, (front + rear) / 2.0, throttle, ratio, coupling, locked, H);
+            let eased = if low_range { throttle * traction(corners, &grounds) } else { throttle };
+            let drive = step_engine(engine_speed, (front + rear) / 2.0, eased, ratio, coupling, locked, low_range, H);
             engine_speed = drive.engine_speed;
-            let centre = lock_torque(front, rear, &gearbox.centre_lock);
-            let across_front = lock_torque(omega[0], omega[1], &gearbox.front_diff);
-            let across_rear = lock_torque(omega[2], omega[3], &gearbox.rear_diff);
+            let centre = lock_torque(front, rear, centre_lock);
+            let across_front = lock_torque(omega[0], omega[1], front_diff);
+            let across_rear = lock_torque(omega[2], omega[3], rear_diff);
             let mut push = Push { force: Vec3::ZERO, moment: Vec3::ZERO };
 
             for i in 0..4 {
@@ -433,7 +443,7 @@ impl Truck {
                 } else {
                     sign(c.speed) * rate * (s.knee_speed + (shaft - s.knee_speed) * s.knee_slope)
                 };
-                let bar = if is_front { s.anti_roll_front } else { s.anti_roll_rear };
+                let bar = bars * if is_front { s.anti_roll_front } else { s.anti_roll_rear };
                 let strut = s.spring_rate * compression + stop_rate * into.max(0.0) - damp + bar * (other_length - c.length);
 
                 // Velocity of the chassis at the contact patch, relative to the ground there.
@@ -469,7 +479,7 @@ impl Truck {
                 push.add(times(up, lift), c.mount_arm);
 
                 // Tyre slip in the plane of the ground.
-                let surface = grounds[i];
+                let surface = &grounds[i];
                 let along = dot(p, c.forward);
                 let across = dot(p, c.side);
                 let slip_x = c.omega * R - along;
@@ -489,14 +499,14 @@ impl Truck {
                 }
 
                 // Wheel spin: engine, couplings and tyre first, then brakes, which can only ever stop it.
-                let lock = if is_front { &gearbox.front_diff } else { &gearbox.rear_diff };
+                let lock = if is_front { front_diff } else { rear_diff };
                 let between = if is_front { -centre } else { centre };
                 let beside = if is_front { across_front } else { across_rear };
                 let torque = drive.wheel_torque - grip * R + (between + if left { -beside } else { beside }) / 2.0;
-                let stiffness = R * R * c.patch.stiffness + drive.slope + gearbox.centre_lock.slope / 2.0 + lock.slope;
+                let stiffness = R * R * c.patch.stiffness + drive.slope + centre_lock.slope / 2.0 + lock.slope;
                 let gain = H / (TUNING.tyre.wheel_inertia + H * stiffness);
                 let spin = c.omega + torque * gain;
-                let mut pads = brake_pedal_now * if is_front { brakes.front } else { brakes.rear };
+                let mut pads = steady + brake_pedal_now * if is_front { brakes.front } else { brakes.rear };
                 // Anti-lock braking, switched off in low range where digging in stops the truck sooner.
                 if !low_range && along.abs() > 2.5 && slip_x.abs() > brakes.abs_slip * along.abs() {
                     pads *= 0.15;
@@ -719,7 +729,25 @@ impl Truck {
         }
     }
 
-    fn shift(&mut self, mean_wheel_speed: f64, speed: f64) {
+    /// Brake torque per wheel in low range with no pedal pressed: enough to stand on a slope, and to walk down one.
+    fn steadied(&self, input: &ControlInput, speed: f64, climb: f64) -> f64 {
+        let t = &TUNING.crawl;
+        if input.throttle > 0.0 || input.brake > 0.0 || climb.abs() < 0.05 {
+            return 0.0;
+        }
+        // Rolling back on a climb is stopped, and going down it is only kept slow.
+        let downhill = -climb * sign(speed);
+        let limit = if climb * f64::from(self.current_gear()) > 0.0 { 0.0 } else { t.descent };
+        if speed.abs() < 0.35 {
+            t.hold
+        } else if downhill > 0.0 {
+            t.hold * clamp((speed.abs() - limit) * 0.6, 0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    fn shift(&mut self, mean_wheel_speed: f64, speed: f64, climb: f64) {
         let gearbox = &TUNING.transmission;
         if self.s[x::SHIFT_TIMER] > 0.0 {
             self.s[x::SHIFT_TIMER] -= 1.0;
@@ -732,6 +760,14 @@ impl Truck {
         let turbine = mean_wheel_speed * overall_ratio(gear, 1, self.is_low_range());
         let slipping = mean_wheel_speed * R > speed.abs() * 1.6 + 1.5;
         let next = choose_gear(gear, turbine, self.throttle(), self.is_low_range(), slipping);
+        // On a climb the next gear waits until it can carry the truck, or the box would go up and down all the way.
+        if next > gear && climb > 0.0 {
+            let above = overall_ratio(next, 1, self.is_low_range());
+            let need = TUNING.mass * G * (climb + 0.06) * R / (above * gearbox.efficiency);
+            if available_torque(mean_wheel_speed * above * RPM, self.is_low_range()) * 0.92 < need && turbine * RPM < 4350.0 {
+                return;
+            }
+        }
         if next != gear {
             self.s[x::GEAR] = next as f32;
             self.s[x::SHIFT_TIMER] = gearbox.shift_ticks as f32;
@@ -911,6 +947,19 @@ impl Truck {
             self.s[x::LAPS] += 1.0;
         }
     }
+}
+
+/// Share of the throttle that low range lets through, so that the tyres stay near their best grip instead of spinning.
+fn traction(corners: &[Corner; 4], grounds: &[SurfaceProperties; 4]) -> f64 {
+    let t = &TUNING.crawl;
+    let load: f64 = corners.iter().map(|c| c.load).sum();
+    if load <= 0.0 {
+        return 0.3;
+    }
+    // Only slip along the wheel counts, and a wheel that hardly touches the ground says little about the others.
+    let along = |c: &Corner, g: &SurfaceProperties| (c.patch.ux.abs() / (TUNING.tyre.relax_x * g.peak_slip)).min(2.0);
+    let slip = corners.iter().zip(grounds).map(|(c, g)| along(c, g) * c.load).sum::<f64>() / load;
+    clamp(1.0 - (slip - t.slip) * t.ease, 0.12, 1.0)
 }
 
 /// New depth of a wheel in soft ground: spinning digs, standing settles, and rolling climbs out.

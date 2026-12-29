@@ -197,7 +197,7 @@ fn work_on(land: &Land, l: usize, i: usize, out: &mut Vec<Item>) {
         if f64::from(fall) < 2.6 || f64::from(r.drift[i]) > 0.6 || (lay > 0.0 && fall < 4.0) {
             continue;
         }
-        if establishments_of(land).iter().any(|e| e.opens_onto(l, i, side)) {
+        if land.stations.iter().any(|s| s.road==l && s.way==side && (s.s-i as f64*ROAD_STEP).abs()<39.) || establishments_of(land).iter().any(|e| e.opens_onto(l, i, side)) {
             continue;
         }
         let hill = kind == RoadKind::Hill;
@@ -296,6 +296,9 @@ pub fn things_on(land: &Land, tx: i32, tz: i32, ground: &Survey, open: &[OpenTun
         }
     }
     street_solids(&street, &name, &mut boxes);
+    for (id,a) in land.stations.iter().enumerate() {
+        if a.x>=x0 && a.x<x0+TILE && a.z>=z0 && a.z<z0+TILE {a.solids(id,&mut boxes);}
+    }
     for e in establishments_of(land).iter().filter(|e| e.x >= x0 && e.x < x0 + TILE && e.z >= z0 && e.z < z0 + TILE) {
         e.solids(&name, &mut boxes);
     }

@@ -12,6 +12,8 @@ pub mod group {
     pub const TRUCK: u32 = 8;
     pub const BARREL: u32 = 16;
     pub const TRAFFIC: u32 = 32;
+    pub const WRECK: u32 = 64;
+    pub const DRIVEN: u32 = 128;
     pub const ALL: u32 = 0xffff;
 }
 

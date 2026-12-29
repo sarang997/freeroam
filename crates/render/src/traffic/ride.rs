@@ -60,6 +60,7 @@ const TRAVEL: f32 = 0.11;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Car {
     pub here: bool,
+    pub tanker: bool,
     /// Its place in the tables above.
     pub name: usize,
     /// Road, sample and side of the bay a bus has reached.
@@ -83,6 +84,9 @@ pub struct Car {
     pub wheelbase: f32,
     /// How far the ground under each wheel is above the plane that the vehicle stands on.
     pub ground: [f32; 6],
+    /// When present the simulation already includes body roll, pitch and heave.
+    pub physical_steer: Option<f32>,
+    pub dents: [[f32; 4]; 2],
 }
 
 fn damp(rate: f32, dt: f32) -> f32 {
@@ -123,6 +127,7 @@ pub struct Ride {
     yaw: f32,
     yaw_rate: f32,
     rolled: f32,
+    spin: [f32; 6],
     steer: f32,
     /// Forward speed as it is seen, also while it slides.
     pace: f32,
@@ -157,6 +162,7 @@ impl Ride {
             yaw: 0.,
             yaw_rate: 0.,
             rolled: 0.,
+            spin: [0.; 6],
             steer: 0.,
             pace: 0.,
             velocity: Vec3::ZERO,
@@ -191,7 +197,7 @@ impl Ride {
             self.paint = linear(colours[key as usize % colours.len()]);
             self.trim = (key >> 12) % 8;
             self.dirt = 0.12 + 0.68 * (key >> 24) as f32 / 255.;
-            self.variant = super::fleet::Body::choose(car.name, car.at.y, key);
+            self.variant = if car.tanker {Some(super::fleet::Body::Tanker)}else{super::fleet::Body::choose(car.name, car.at.y, key)};
             let local = car.at.y * world::REAL_HEIGHT > 900. && (key >> 20) % 4 != 0;
             self.plate = ((key >> 16) & 7) + if local { 0 } else { 8 };
             if let Some(body) = self.variant { body.finish(self, key); }
@@ -199,18 +205,28 @@ impl Ride {
             (self.pace, self.velocity) = (car.speed, forward * car.speed);
             (self.roll, self.pitch, self.heave) = Default::default();
             self.wheels = car.ground;
+            self.spin.fill(0.);
             self.braking = car.speed < 0.35;
             self.there = 0.;
         } else if dt > 1e-4 {
             let moved = (car.at - before.at).as_vec3();
-            let travelled = moved.x * yaw.sin() + moved.z * yaw.cos();
+            let travelled = moved.dot(forward);
             self.rolled = (self.rolled + travelled) % 1000.;
+            // Outside wheels travel further. Project hub displacement onto
+            // each wheel's rolling axis so a broadside slide is not a drive.
+            let w = &WHEELS[car.name];
+            let delta = wrap(yaw - self.yaw);
+            for (spin, &[x, z]) in self.spin.iter_mut().zip(w.places) {
+                let arc = travelled - delta * x;
+                let distance = if z > 0. { arc / self.steer.cos().max(0.8) } else { arc };
+                *spin = (*spin + distance / w.radius) % std::f32::consts::TAU;
+            }
             self.velocity = self.velocity.lerp(moved / dt, damp(14., dt));
             self.pace = if car.struck { self.pace + (travelled / dt - self.pace) * damp(10., dt) } else { car.speed };
             self.yaw_rate += (wrap(yaw - self.yaw) / dt - self.yaw_rate) * damp(6., dt);
             self.yaw = yaw;
             for (up, wanted) in self.wheels.iter_mut().zip(car.ground) {
-                *up += (wanted - *up) * damp(30., dt);
+                *up += (wanted - *up) * if car.physical_steer.is_some() { 1. } else { damp(30., dt) };
             }
         }
         // A little slack between on and off stops the brake lights from flickering.
@@ -218,7 +234,12 @@ impl Ride {
         // In reverse it slows down by speeding up forwards.
         let push = if self.reversing() { -car.acceleration } else { car.acceleration };
         self.braking = !car.struck && !car.silent && (push < slack || self.pace.abs() < if self.reversing() { 0.12 } else { 0.35 });
-        self.sway(now, dt);
+        if let Some(angle) = car.physical_steer {
+            self.steer = angle;
+            (self.roll, self.pitch, self.heave) = Default::default();
+        } else {
+            self.sway(now, dt);
+        }
         jumped
     }
 
@@ -274,8 +295,11 @@ impl Ride {
     pub fn wheel(&self, k: usize) -> Mat4 {
         let w = &WHEELS[self.car.name];
         let [x, z] = w.places[k];
-        let steer = if z > 0. { self.steer } else { 0. };
-        let mut m = Mat4::from_rotation_translation(Quat::from_rotation_y(steer) * Quat::from_rotation_x(self.rolled / w.radius), Vec3::new(x, w.radius + self.wheels[k], z));
+        // Ackermann steering at the inner and outer front wheel.
+        let steer = if z > 0. {
+            self.steer.sin().atan2(self.steer.cos() - x * self.steer.sin() / (2. * z))
+        } else { 0. };
+        let mut m = Mat4::from_rotation_translation(Quat::from_rotation_y(steer) * Quat::from_rotation_x(self.spin[k]), Vec3::new(x, w.radius + self.wheels[k], z));
         if x < 0. {
             m *= Mat4::from_rotation_y(std::f32::consts::PI);
         }
@@ -329,6 +353,7 @@ impl Ride {
     pub fn coast(&mut self, dt: f32) {
         self.car.at += (self.velocity * dt).as_dvec3();
         self.rolled += self.pace * dt;
+        for spin in &mut self.spin { *spin += self.pace * dt / WHEELS[self.car.name].radius; }
     }
 
     /// Whether it stands between the camera and the player, where it would fill the picture.
@@ -367,6 +392,7 @@ mod tests {
     #[test]
     fn wheels_roll_as_far_as_the_road_goes_by() {
         let ride = driven(3, 10., 0., 0., 2.);
+        assert!((ride.spin[0].cos() - (ride.rolled / WHEELS[3].radius).cos()).abs() < 0.001);
         assert!((ride.rolled - 10. * 119. / 60.).abs() < 0.01, "{}", ride.rolled);
         // The top of a wheel moves forward.
         let turned = Mat4::from_rotation_x(0.1) * glam::Vec4::Y;

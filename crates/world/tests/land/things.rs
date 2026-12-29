@@ -84,10 +84,7 @@ fn tiles_match() {
                 differ.push(at(what));
             }
         }
-        assert_eq!(things.plants.len() as f64 / 8.0, num(&want["plants"][0]), "{}", at("plants"));
-        if want["plants"][1].as_u64() != Some(sum_f32(&things.plants)) {
-            differ.push(at("plants"));
-        }
+        // Plants grow in a way of their own here. See the tests about them below.
         let mut rows = |what: &str, got: Vec<(String, Vec<f64>)>| {
             let want = list(&want[what]);
             assert_eq!(got.len(), want.len(), "{}", at(what));
@@ -129,11 +126,72 @@ fn stands_match() {
     let land = land();
     for want in list(&golden("land-things.json")["stands"]) {
         let v: Vec<f64> = list(want).iter().map(num).collect();
-        let (mut homes, mut plants) = (Vec::new(), Vec::new());
+        let mut homes = Vec::new();
         homes_on(land, v[0] - 16.0, v[1] - 16.0, 288.0, &mut homes);
-        plants_on(land, &land.survey(v[0], v[1], 8.0, 33, 8.0, &[]), v[0], v[1], 256.0, &homes, &mut plants);
-        assert_eq!([homes.len() as f64, plants.len() as f64, sum_f32(&plants) as f64], v[2..]);
+        assert_eq!(homes.len() as f64, v[2]);
     }
+}
+
+/// All that grows on a square, one row for each plant.
+fn grown(x: f64, z: f64, side: f64) -> Vec<Vec<f32>> {
+    let land = land();
+    let (mut homes, mut plants) = (Vec::new(), Vec::new());
+    homes_on(land, x - 16.0, z - 16.0, side + 32.0, &mut homes);
+    plants_on(land, &land.survey(x, z, 4.0, (side / 4.0) as usize + 1, 4.0, &[]), x, z, side, &homes, &mut plants);
+    plants.chunks_exact(PLANT_STRIDE).map(<[f32]>::to_vec).collect()
+}
+
+/// The corner of the square on which a place lies.
+fn square(name: &str) -> (f64, f64) {
+    let p = land().data.places.iter().find(|p| p.name == name).unwrap();
+    ((p.x / 256.0).floor() * 256.0, (p.z / 256.0).floor() * 256.0)
+}
+
+#[test]
+fn plants_are_the_same_whoever_asks() {
+    for name in ["Kullu", "Naggar", "Narkanda"] {
+        let (x, z) = square(name);
+        let sorted = |mut v: Vec<Vec<f32>>| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v
+        };
+        let whole = sorted(grown(x, z, 256.0));
+        let parts = sorted([(0.0, 0.0), (128.0, 0.0), (0.0, 128.0), (128.0, 128.0)].into_iter().flat_map(|(a, b)| grown(x + a, z + b, 128.0)).collect());
+        // Where two squares meet, each looks at the last sample of its own survey.
+        let known: std::collections::HashSet<Vec<u32>> = parts.iter().map(|p| p.iter().map(|v| v.to_bits()).collect()).collect();
+        let strange = whole.iter().filter(|p| !known.contains(&p.iter().map(|v| v.to_bits()).collect::<Vec<_>>())).count();
+        println!("{name}: {} plants, {strange} differ, {} in parts", whole.len(), parts.len());
+        assert!(whole.len() > 150 && strange * 200 < whole.len() && whole.len().abs_diff(parts.len()) * 200 < whole.len(), "{name}");
+    }
+}
+
+#[test]
+fn orchards_are_no_grid_and_woods_have_all_ages() {
+    let (mut apples, mut woods) = (Vec::new(), Vec::new());
+    for name in ["Kullu", "Naggar", "Manali", "Patlikuhal"] {
+        let (x, z) = square(name);
+        for (a, b) in (-3..=3).flat_map(|a| (-3..=3).map(move |b| (a, b))) {
+            for p in grown(x + f64::from(a) * 256.0, z + f64::from(b) * 256.0, 256.0) {
+                match Plant::from_f32(p[5]) {
+                    Plant::Apple => apples.push(p),
+                    Plant::Cedar => woods.push(f64::from(p[3])),
+                    _ => {}
+                }
+            }
+        }
+    }
+    // Trees on a lattice all sit at the same phase of it.
+    let order = |axis: usize, step: f64| {
+        let (s, c) = apples.iter().map(|p| (f64::from(p[axis]) / step * std::f64::consts::TAU).sin_cos()).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        s.hypot(c) / apples.len() as f64
+    };
+    let most = [0, 2].into_iter().flat_map(|axis| (30..100).map(move |k| (axis, f64::from(k) * 0.1))).map(|(axis, step)| order(axis, step)).fold(0.0, f64::max);
+    let bloom = apples.iter().filter(|p| f64::from(p[7]) < BLOSSOM).count() as f64 / apples.len() as f64;
+    woods.sort_by(f64::total_cmp);
+    let at = |q: f64| woods[(q * woods.len() as f64) as usize];
+    println!("{} apple trees, order {most:.3}, {:.0} % in blossom. {} cedars of {:.0} to {:.0} m", apples.len(), bloom * 100.0, woods.len(), at(0.05), at(0.95));
+    assert!(apples.len() > 1000 && most < 0.12 && (0.04..0.3).contains(&bloom));
+    assert!(at(0.05) < 7.0 && at(0.95) > 15.0);
 }
 
 #[test]

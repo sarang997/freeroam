@@ -64,12 +64,18 @@ fn tiles_equal_the_original() {
         let s = land.survey(whole(&g["tx"]) as f64 * size_of(level + 1), whole(&g["tz"]) as f64 * size_of(level + 1), step, TEXELS, step, &[]);
         let below = |k: usize| level < ROAD_LEVELS && s.under_bridge(land, k);
         let bridged = (0..TEXELS * TEXELS).any(below);
+        // Orchards are green from afar, where the original has them white with blossom.
+        let orchard = |k: usize| {
+            let at = s.place(k);
+            land.use_at(at.x, at.z, s.height[k].into(), s.slope[k].into()) == world::Cover::Orchard
+        };
+        let planted = (0..TEXELS * TEXELS).any(orchard);
         // Level 3 has its roads drawn in detail now, which changes the colour below them.
         if level != 3 {
-            for (k, c) in groups(&g["someColour"]).into_iter().enumerate().filter(|(k, _)| !below(k * 331)) {
+            for (k, c) in groups(&g["someColour"]).into_iter().enumerate().filter(|(k, _)| !below(k * 331) && !orchard(k * 331)) {
                 assert_eq!(t.colour[k * 331].map(f64::from), c, "colour of {name} at {k}");
             }
-            assert!(bridged || i64::from(sum(bytes(&t.colour[..TEXELS * TEXELS]))) == whole(&g["colour"]), "colour of {name}");
+            assert!(bridged || planted || i64::from(sum(bytes(&t.colour[..TEXELS * TEXELS]))) == whole(&g["colour"]), "colour of {name}");
         }
         for (k, s) in groups::<4>(&g["shape"]).into_iter().enumerate() {
             let k = k * 331;

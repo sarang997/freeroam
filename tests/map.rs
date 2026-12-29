@@ -1,4 +1,4 @@
-use switchback_native::world::World;
+use himachal_atlas::world::World;
 static MAP: &[u8] = include_bytes!("../assets/himachal.world");
 
 #[test]

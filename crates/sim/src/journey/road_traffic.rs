@@ -1,4 +1,6 @@
 //! Everyone else on the roads of the journey.
+mod dynamics;
+mod pumps;
 mod nature;
 mod overtaking;
 mod queues;
@@ -193,6 +195,9 @@ pub enum Chosen {
 /// One vehicle of the pool, with whatever its driver has in mind.
 pub struct RoadUser {
     pub vehicle: Vehicle,
+    pub ride: dynamics::Chassis,
+    pub service: Option<pumps::Visit>,
+    pub tanker: bool,
     pub road: usize,
     pub dir: Way,
     /// Metres along its road. The 32 bits of the state are too coarse for a road of 60 km.
@@ -257,6 +262,8 @@ impl DerefMut for RoadUser {
 impl RoadUser {
     fn new(index: usize, name: VehicleName, physics: &mut Physics) -> Self {
         Self {
+            ride: Default::default(),
+            service:None, tanker:false,
             vehicle: Vehicle::new(index, name, 1, physics),
             road: 0,
             dir: 1,
@@ -326,6 +333,10 @@ impl RoadUser {
 
     /// Which of its indicators the driver has on, left and right. Both together are hazard lights.
     pub fn signal(&self) -> [bool; 2] {
+        if let Some(s) = self.service {
+            let entering = (-70.0..-7.).contains(&s.u(self));
+            return if s.side < 0. { [s.depart, entering] } else { [entering, s.depart] };
+        }
         if self.broken || self.mode() == Mode::Loose || self.waiting() > 6.0 && self.halt.is_none() && self.turn.is_none() {
             return [true; 2];
         }
@@ -423,6 +434,9 @@ struct Look {
 
 /// Everyone on the roads around the player: a few dozen vehicles, wherever in the mountains or plains that is.
 pub struct RoadTraffic {
+    /// Leave disabled for the original deterministic journey snapshots.
+    pub fuel: crate::fuel::Network,
+    pub wheel_physics: bool,
     pub vehicles: Vec<RoadUser>,
     /// Enable native driver profiles for new arrivals. Off for reference journey replays.
     pub varied_drivers: bool,
@@ -492,6 +506,8 @@ impl RoadTraffic {
         };
         Self {
             vehicles,
+            fuel: crate::fuel::Network::new(&scene.land),
+            wheel_physics: false,
             varied_drivers: false,
             bus_service: false,
             next_service: 0,
@@ -538,6 +554,7 @@ impl RoadTraffic {
             }
             self.arrive(sim, x, z, FRONT, BORN[1]);
         }
+        self.service_stations(sim,x,z,true);
     }
 
     pub fn active(&self) -> usize {
@@ -566,6 +583,13 @@ impl RoadTraffic {
             v.position.x += dx;
             v.position.z += dz;
             if v.mode() == Mode::Lane {
+                if v.ride.active {
+                    v.ride.shift(dx, dz);
+                    let mut at = sim.physics.position(v.body);
+                    at.x += dx;
+                    at.z += dz;
+                    sim.physics.set_translation(v.body, at);
+                }
                 continue;
             }
             let (x, z) = (v.get(f::POSE) + dx, v.get(f::POSE + 2) + dz);
@@ -677,9 +701,18 @@ impl RoadTraffic {
             self.populate(sim, x, z);
         }
 
+        if let Some(p)=self.near.first() {
+            let (x,z)=(p.x+sim.origin.0,p.z+sim.origin.1);
+            self.service_stations(sim,x,z,false);
+        }
         let Self { vehicles, scene, near, .. } = self;
         scene.beings.clear();
         for v in vehicles.iter_mut().filter(|v| v.here) {
+            if !self.fuel.stock.is_empty() && v.mode() == Mode::Lane && !v.silent() && !v.broken {
+                let speed = v.speed();
+                let load = 0.34 + v.acceleration * 0.19 + speed * 0.009;
+                v.fuel.burn(speed, load, STEP_SECONDS);
+            }
             scene.note(v);
             scene.beings.push(v.being);
         }
@@ -695,14 +728,16 @@ impl RoadTraffic {
             v.set(f::TIMER, timer);
             v.flash = (v.flash - STEP_SECONDS).max(0.0);
             match v.mode() {
-                Mode::Lane => scene.steer(v),
+                Mode::Lane => {
+                    if !scene.forecourt(v,&mut self.fuel) { scene.steer(v); }
+                },
                 Mode::Loose => scene.recover(v, near, &mut sim.physics),
                 Mode::Return if v.get(f::TIMER) >= RETURN_SECONDS => v.enter(&mut sim.physics, Mode::Lane),
                 Mode::Return => {}
             }
         }
         for v in vehicles.iter_mut().filter(|v| v.here) {
-            scene.present(v, near, &mut sim.physics);
+            scene.present(v, near, sim, self.wheel_physics);
         }
     }
 
@@ -712,7 +747,19 @@ impl RoadTraffic {
             if !v.here || !sim.physics.body(v.body).is_enabled() {
                 continue;
             }
-            if v.mode() == Mode::Loose || v.knocked(&mut sim.physics) {
+            if self.wheel_physics {
+                let dv = v.ride.damage.observe(&sim.physics, v.vehicle.body);
+                if v.mode() != Mode::Loose && dv > 0.6 {
+                    v.service=None;
+                    v.release(&mut sim.physics);
+                }
+                if v.ride.active && v.mode() == Mode::Lane {
+                    v.position = sim.physics.position(v.body);
+                    v.rotation = sim.physics.rotation(v.body);
+                    continue;
+                }
+            }
+            if v.mode() == Mode::Loose || (!self.wheel_physics && v.knocked(&mut sim.physics)) {
                 v.read(&sim.physics);
                 (v.position, v.rotation) = self.scene.pose(v);
             }
@@ -840,6 +887,10 @@ impl RoadTraffic {
     }
 
     fn spawn(&mut self, sim: &mut SimWorld, road: usize, i: usize, name: VehicleName, direction: Option<Way>) -> Option<usize> {
+        self.place_vehicle(sim,road,i,name,direction,None)
+    }
+
+    fn place_vehicle(&mut self, sim: &mut SimWorld, road: usize, i: usize, name: VehicleName, direction: Option<Way>, bay: Option<(f64, f64)>) -> Option<usize> {
         let chance = |k: i32| hash2(self.luck, k, 941);
         let scene = &self.scene;
         let line = &scene.land.roads[road];
@@ -853,12 +904,22 @@ impl RoadTraffic {
         v.road = road;
         v.along = i as f64 * ROAD_STEP;
         v.out = lanes[v.lane];
+        if let Some((s, out)) = bay {
+            v.along = s;
+            v.out = out;
+        }
         // Some never get where they were going.
         let heavy = matches!(name, VehicleName::Lorry | VehicleName::Bus);
-        v.broken = direction.is_none() && (RoadKind::FourLane..=RoadKind::Hill).contains(&kind) && heavy && chance(6) < 0.05 && line.built[i] == Built::Open && line.lay[i] == 0.0;
+        v.broken = direction.is_none()
+            && (RoadKind::FourLane..=RoadKind::Hill).contains(&kind)
+            && heavy
+            && chance(6) < 0.05
+            && line.built[i] == Built::Open
+            && line.lay[i] == 0.0;
         if v.broken {
             v.out = f64::from(line.paved[i]) - v.kind.width / 2.0 + 0.35;
         }
+        v.fuel = crate::fuel::Tank::new(name, 0.10 + chance(37) * 0.85);
         v.nature = if self.varied_drivers { Nature::choose(name, chance(9)) } else { &nature::PLAIN };
         (v.pass, v.held, v.calm, v.asks, v.waves) = (Pass::default(), 0.0, 0.0, false, false);
         v.haste = 0.86 + chance(7) * 0.28;
@@ -875,7 +936,13 @@ impl RoadTraffic {
         scene.note(v);
         let room = v.kind.length + 9.0 + if v.broken { 30.0 } else { 0.0 };
         let own = v.being;
-        let meets = |o: &Being| (o.x - own.x).abs() < room + o.half_length && (o.z - own.z).abs() < room + o.half_length && (o.y - own.y).abs() < 6.0;
+        let meets = |o: &Being| {
+            if bay.is_some() {
+                (o.x - own.x).hypot(o.z - own.z) < own.half_length + o.half_length + 0.6
+            } else {
+                (o.x - own.x).abs() < room + o.half_length && (o.z - own.z).abs() < room + o.half_length && (o.y - own.y).abs() < 6.0
+            }
+        };
         // Everyone else as last seen, and the other vehicles as they are now.
         if scene.beings.iter().any(|o| o.user.is_none() && meets(o)) || self.vehicles.iter().any(|u| u.here && meets(&u.being)) {
             return None;
@@ -895,6 +962,7 @@ impl RoadTraffic {
         v.jumps += 1;
         Some(at)
     }
+
 }
 
 /// What kind of vehicle a chance of 0 to 1 gives on a road at a real height.
@@ -918,6 +986,8 @@ fn retire(v: &mut RoadUser, physics: &mut Physics) {
     physics.body_mut(v.body).set_enabled(false);
     v.set(f::V, 0.0);
     v.position.y = -900.0;
+    v.ride = Default::default();
+    v.service=None; v.tanker=false;
     v.being.road = -1;
     (v.turn, v.halt) = (None, None);
     v.jumps += 1;
@@ -1049,6 +1119,18 @@ impl Scene {
         let mut out = self.net().spot(v.road, v.along + way * offset, way * (v.out + more));
         out.hx *= way;
         out.hz *= way;
+        if let Some(visit)=v.service {
+            let a=self.land.stations[visit.id];
+            let u=visit.u(v)+offset;
+            let d=visit.side*(v.out+more)-a.paved;
+            let t=(d/2.8).min((36.-u.abs())/8.).clamp(0.,1.);
+            let t=t*t*(3.-2.*t);
+            let p=a.at(visit.side*u,d);
+            out.x+=(p.x-out.x)*t;
+            out.y+=(p.y-out.y)*t;
+            out.z+=(p.z-out.z)*t;
+            out.bank*=1.-t;
+        }
         out
     }
 
@@ -1247,6 +1329,7 @@ impl Scene {
     }
 
     fn steer(&self, v: &mut RoadUser) {
+        if v.fuel.litres<=0. {v.set(f::V,0.);v.broken=true;}
         if v.broken || self.rests(v) || self.in_yard(v) {
             return;
         }
@@ -1289,6 +1372,9 @@ impl Scene {
         }
         cruise = cruise.min(self.navigate(v));
         cruise = cruise.min(self.pull_in(v));
+        if let Some(s)=v.service {
+            cruise=cruise.min((20.+4.*(-s.u(v)-37.).max(0.)).sqrt());
+        }
 
         // Where to be across the road.
         let mut wanted = self.draws_in(v, line, i);
@@ -1371,7 +1457,7 @@ impl Scene {
             }
             // Somebody comes the wrong way.
             if lead < -2.0 && gap < 60.0 {
-                warn(v, 1.2);
+                warn(v, 4.0);
             }
         }
         a = clamp(a, -HARDEST * (0.35 + 0.65 * self.grip), launch);
@@ -1391,7 +1477,9 @@ impl Scene {
         if let (true, Some(o), None) = (gap < if lively && other.is_some_and(|o| o.guest) { 17.0 } else { 10.0 } && speed < 1.0, other, &v.halt) {
             v.set(f::WAIT, wait + STEP_SECONDS);
             if v.get(f::WAIT) > 2.5 && o.user.is_none() {
-                let patience = 3.5 + hash2(v.index as i32, self.tick, 952) * 5.0;
+                // A fixed wait per driver. Rolling a fresh delay every tick
+                // made almost everyone honk at the shortest possible interval.
+                let patience = 14. + hash2(v.index as i32, v.jumps as i32, 952) * 11.;
                 warn(v, patience);
             }
         } else if (gap > 14.0 || speed > 2.5) && !(lively && speed < 1.0 && v.turn.is_some()) {
@@ -1559,8 +1647,8 @@ impl Scene {
             return;
         }
         // Horn before a blind bend, as the signs ask.
-        if v.speed() > 3.0 && turning(line, i, 2 * v.dir, 9 * v.dir).abs() > 1.15 && turning(line, i, -6 * v.dir, 0).abs() < 0.7 && hash2(i as i32 >> 3, v.index as i32, 955) < v.nature.horn {
-            warn(v, 8.0);
+        if v.speed() > 3.0 && turning(line, i, 2 * v.dir, 9 * v.dir).abs() > 1.15 && turning(line, i, -6 * v.dir, 0).abs() < 0.7 && hash2(i as i32 >> 3, v.index as i32, 955) < v.nature.horn * 0.65 {
+            warn(v, 17.0);
         }
         if lanes[0] == 0.0 {
             return;
@@ -2002,7 +2090,9 @@ impl Scene {
         (position, rotation)
     }
 
-    fn present(&self, v: &mut RoadUser, near: &[Vec3], physics: &mut Physics) {
+    fn present(&self, v: &mut RoadUser, near: &[Vec3], sim: &mut SimWorld, wheels: bool) {
+        if wheels { v.ride.begin(v.vehicle.jumps); }
+        let physics = &mut sim.physics;
         if v.mode() == Mode::Loose {
             // Left far behind, a wreck stays as it is. The ground under it may no longer exist.
             let close = near.iter().any(|p| (p.x - v.position.x).abs() < 100.0 && (p.z - v.position.z).abs() < 100.0);
@@ -2012,13 +2102,37 @@ impl Scene {
             } else if !close && enabled {
                 physics.body_mut(v.body).set_enabled(false);
             }
+            if wheels && close && v.name != VehicleName::Bike {
+                dynamics::coast(v, sim, self.grip);
+            }
             return;
         }
         let (before, turned) = (v.position, v.rotation);
         (v.position, v.rotation) = self.pose(v);
         let at = v.position;
         let close = near.iter().any(|p| (p.x - at.x).abs() < REACH && (p.z - at.z).abs() < REACH && (p.y - at.y).abs() < 20.0);
-        v.carry(physics, before, turned, close);
+        // Retain a collidable body at the pump, without integrating stationary wheels.
+        let at_pump = v.service.is_some() && v.silent();
+        if wheels && close && v.name != VehicleName::Bike && v.mode() == Mode::Lane && !v.parked() && !at_pump {
+            dynamics::drive(v, sim, before, turned, self.grip);
+        } else {
+            if v.ride.active {
+                if at_pump {
+                    // Keep collision filtering for other driven vehicles while parked.
+                    physics.body_mut(v.body).set_gravity_scale(0., true);
+                } else {
+                    v.hold(physics, false);
+                }
+                v.ride.active = false;
+            }
+            // Never convert the final suspension offset into a velocity impulse.
+            if at_pump {
+                let facing = v.rotation;
+                v.carry(physics, at, facing, close);
+            } else {
+                v.carry(physics, before, turned, close);
+            }
+        }
     }
 
     /// Drives on after a collision, once it stands on the road and nobody is close.

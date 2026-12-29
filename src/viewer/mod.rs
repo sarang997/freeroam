@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use switchback_native::terrain::Atlas;
+use himachal_atlas::terrain::Atlas;
 use wgpu as w;
 use winit::{
     application::ApplicationHandler,
@@ -211,7 +211,7 @@ impl Desktop {
         let window = Arc::new(
             el.create_window(
                 Window::default_attributes()
-                    .with_title("Switchback   /   Himalayan Atlas")
+                    .with_title("Freeroam   /   Himalayan Atlas")
                     .with_inner_size(LogicalSize::new(1240, 760))
                     .with_min_inner_size(LogicalSize::new(800, 560)),
             )?,
@@ -230,7 +230,7 @@ impl Desktop {
             .find(|f| !f.is_srgb())
             .context("non-sRGB surface")?;
         config.present_mode = w::PresentMode::Fifo;
-        let smoke = std::env::var_os("SWITCHBACK_SMOKE_DIR").map(std::path::PathBuf::from);
+        let smoke = std::env::var_os("FREEROAM_SMOKE_DIR").map(std::path::PathBuf::from);
         if let Some(folder) = &smoke {
             std::fs::create_dir_all(folder)?;
             config.usage |= w::TextureUsages::COPY_SRC;
@@ -248,9 +248,9 @@ impl Desktop {
         );
         let mut ui = egui_wgpu::Renderer::new(&g.device, config.format, None, 1, false);
         let mut panel = Panel::new(&ctx, world, t, &atlas);
-        let profile = smoke.is_none() && std::env::var_os("SWITCHBACK_PROFILE_FLIGHT").is_some();
+        let profile = smoke.is_none() && std::env::var_os("FREEROAM_PROFILE_FLIGHT").is_some();
         if profile {
-            window.set_title("Switchback   /   Full valley benchmark   ·   Esc to cancel");
+            window.set_title("Freeroam   /   Full valley benchmark   ·   Esc to cancel");
         }
         if full_hd {
             panel.resolution = Resolution::FullHd;

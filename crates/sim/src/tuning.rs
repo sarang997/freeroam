@@ -1,6 +1,6 @@
 //! All handling inputs in one place. SI units throughout, engine speeds in rpm where named so.
 
-use world::Vec3;
+use world::{Surface, Vec3};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Suspension {
@@ -34,10 +34,14 @@ pub struct TyreTuning {
     /// Contact-patch damping that settles a stationary truck.
     pub patch_damping: f64,
     pub wheel_inertia: f64,
+    /// Grip that the coarse tread finds on loose ground, as a share of an ordinary tyre's. Indexed by `Surface as usize`.
+    pub tread: [f64; Surface::COUNT],
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Engine {
+    /// Fraction of full boost available in road gears. Low range keeps full torque.
+    pub road_torque: f64,
     /// Turbo-diesel torque curve as (rpm, newton metres).
     pub torque_curve: [(f64, f64); 9],
     pub idle_rpm: f64,
@@ -113,6 +117,24 @@ pub struct Pedals {
     pub brake_release: f64,
 }
 
+/// What low range changes for steep and broken ground: locked differentials, loosened anti-roll bars, and help with the
+/// pedals, as in a modern 4x4.
+#[derive(Clone, Copy, Debug)]
+pub struct Crawl {
+    pub centre_lock: Lock,
+    pub front_diff: Lock,
+    pub rear_diff: Lock,
+    /// Share of the anti-roll bars that stays connected, so that wheels follow the ground.
+    pub bars: f64,
+    /// Slip at which the engine starts to hold back, where 1 is peak grip, and how fast it does.
+    pub slip: f64,
+    pub ease: f64,
+    /// Brake torque per wheel that keeps the truck on a slope with no pedal pressed.
+    pub hold: f64,
+    /// Speed in m/s that the brakes keep to on the way down with no pedal pressed.
+    pub descent: f64,
+}
+
 /// Soft ground: metres dug per metre of wheelspin, and how far a wheel rolls to climb most of the way out.
 #[derive(Clone, Copy, Debug)]
 pub struct Digging {
@@ -161,6 +183,7 @@ pub struct Tuning {
     pub tyre: TyreTuning,
     pub engine: Engine,
     pub transmission: Transmission,
+    pub crawl: Crawl,
     pub brakes: Brakes,
     pub steering: Steering,
     pub stability: Stability,
@@ -206,17 +229,20 @@ pub const TUNING: Tuning = Tuning {
         load_sensitivity: 0.1,
         patch_damping: 5200.0,
         wheel_inertia: 1.9,
+        // Gravel, grass, mud, creek bed, timber, rock, deep mud, tarmac, earth, sand, snow, slush, wet tarmac, ice.
+        tread: [1.04, 1.15, 1.2, 1.12, 1.0, 1.04, 1.2, 1.0, 1.14, 1.15, 1.2, 1.12, 1.0, 1.0],
     },
     engine: Engine {
+        road_torque: 0.85,
         torque_curve: [
-            (600.0, 150.0),
-            (1000.0, 225.0),
-            (1400.0, 300.0),
-            (1700.0, 325.0),
-            (2800.0, 325.0),
-            (3300.0, 300.0),
-            (3800.0, 262.0),
-            (4200.0, 205.0),
+            (600.0, 120.0),
+            (1000.0, 165.0),
+            (1400.0, 205.0),
+            (1700.0, 222.0),
+            (2600.0, 222.0),
+            (3300.0, 196.0),
+            (3800.0, 166.0),
+            (4200.0, 128.0),
             (4600.0, 0.0),
         ],
         idle_rpm: 800.0,
@@ -239,6 +265,16 @@ pub const TUNING: Tuning = Tuning {
         centre_lock: Lock { slope: 420.0, max: 2600.0 },
         front_diff: Lock { slope: 40.0, max: 260.0 },
         rear_diff: Lock { slope: 160.0, max: 1100.0 },
+    },
+    crawl: Crawl {
+        centre_lock: Lock { slope: 700.0, max: 5000.0 },
+        front_diff: Lock { slope: 450.0, max: 2200.0 },
+        rear_diff: Lock { slope: 700.0, max: 3600.0 },
+        bars: 0.25,
+        slip: 1.0,
+        ease: 1.6,
+        hold: 2400.0,
+        descent: 2.6,
     },
     brakes: Brakes { front: 3300.0, rear: 1950.0, handbrake: 3600.0, abs_slip: 0.24 },
     steering: Steering {

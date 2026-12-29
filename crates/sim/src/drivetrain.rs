@@ -21,6 +21,10 @@ pub fn engine_torque(rpm: f64) -> f64 {
     0.0
 }
 
+pub(crate) fn available_torque(rpm: f64, low_range: bool) -> f64 {
+    engine_torque(rpm) * if low_range { 1. } else { TUNING.engine.road_torque }
+}
+
 /// Overall ratio from the turbine to the wheels, negative in reverse. `direction` is 1 or -1, `gear` counts from 1.
 pub fn overall_ratio(gear: u32, direction: i32, low_range: bool) -> f64 {
     let gearbox = &TUNING.transmission;
@@ -47,13 +51,14 @@ pub fn step_engine(
     ratio: f64,
     coupling: f64,
     locked: bool,
+    low_range: bool,
     h: f64,
 ) -> DriveOutput {
     let engine = &TUNING.engine;
     let gearbox = &TUNING.transmission;
     let rpm = engine_speed * RPM;
     let turbine = mean_wheel_speed * ratio;
-    let mut torque = throttle * engine_torque(rpm) - (1.0 - throttle) * (engine.friction_base + engine.friction_per_rpm * rpm);
+    let mut torque = throttle * available_torque(rpm, low_range) - (1.0 - throttle) * (engine.friction_base + engine.friction_per_rpm * rpm);
     if rpm < engine.idle_rpm {
         torque += clamp((engine.idle_rpm - rpm) * 1.2, 0.0, 160.0);
     }

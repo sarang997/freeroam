@@ -1,8 +1,8 @@
 use super::{Resolution, Scene, Terrain, World};
 use egui::{self as e, pos2, vec2, Align2, Color32 as C, Key as K, RichText as R};
 use glam::{Vec2, Vec3, Vec3Swizzles};
-use switchback_native::scene::{Camera, View};
-use switchback_native::terrain::Atlas;
+use himachal_atlas::scene::{Camera, View};
+use himachal_atlas::terrain::Atlas;
 const INK: C = C::from_rgb(19, 30, 35);
 const TEXT: C = C::from_rgb(244, 239, 217);
 const GOLD: C = C::from_rgb(255, 196, 107);
@@ -113,7 +113,7 @@ impl Panel {
         self.input(ctx, w, t, s, dt);
         if let Some(u) = &mut self.flight {
             *u = (*u + dt / 85.).min(1.);
-            switchback_native::scene::fly_valley(s, w, t, *u);
+            himachal_atlas::scene::fly_valley(s, w, t, *u);
             if *u >= 1. {
                 self.flight = None;
             }
@@ -147,7 +147,7 @@ impl Panel {
             .show(ctx, |ui| {
                 glass().show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(tag("SWITCHBACK   /   02"));
+                        ui.label(tag("HIMACHAL ATLAS"));
                         ui.separator();
                         ui.label(
                             R::new(if at.distance(nearest.at) > 5000. {
@@ -490,7 +490,7 @@ impl Panel {
                     .show(ui, |ui| {
                         ui.label(tag("LIGHT & AIR"));
                         ui.horizontal(|ui| {
-                            use switchback_native::scene::Weather::*;
+                            use himachal_atlas::scene::Weather::*;
                             for (name, weather) in [
                                 ("Clear", Clear),
                                 ("Valley", Valley),
@@ -588,7 +588,7 @@ impl Panel {
                     .gpu
                     .map(|(_, v)| format!("{v:.2} ms"))
                     .unwrap_or_else(|| "—".into());
-                let grid = switchback_native::lod::GRID as usize;
+                let grid = himachal_atlas::lod::GRID as usize;
                 ui.monospace(format!(
                     "Frame mean   {:>7.2} ms\nFrame p95    {p95:>7.2} ms\n\
                      Scene GPU    {gpu:>10}\nCPU encode   {:>7.2} ms\n\

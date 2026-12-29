@@ -87,7 +87,7 @@ impl Ear {
     }
 
     fn save(&self, name: &str) {
-        let Ok(folder) = std::env::var("SWITCHBACK_SOUNDS") else { return };
+        let Ok(folder) = std::env::var("FREEROAM_SOUNDS") else { return };
         let data: Vec<u8> = self.heard.iter().flat_map(|v| ((v * 32767.) as i16).to_le_bytes()).collect();
         let mut out = b"RIFF".to_vec();
         out.extend((36 + data.len() as u32).to_le_bytes());

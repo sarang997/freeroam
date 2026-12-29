@@ -59,6 +59,7 @@ bank! {
     Scrape "scrape" 2 once MOST strikes::scrape;
     Barrel "barrel" 2 once MOST strikes::barrel;
     Plunge "plunge" 1 once MOST |rate, _| strikes::plunge(rate);
+    Pump "pump" 1 round DULL |rate, _| textures::pump(rate);
     Winch "winch" 1 round MOST |rate, _| textures::winch(rate);
     // Everyone else on the road.
     HornOwn "hornOwn" 1 round MOST |rate, _| strikes::horn(rate, &[410.0, 512.0], 1.1);

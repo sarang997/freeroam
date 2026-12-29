@@ -1004,6 +1004,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 
 [[package]]
+name = "himachal-atlas"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "flate2",
+ "glam",
+ "half",
+ "png 0.17.16",
+ "pollster",
+ "rayon",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "image"
 version = "0.25.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2538,25 +2557,6 @@ dependencies = [
  "quote",
  "rustversion",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "switchback-native"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "egui",
- "egui-wgpu",
- "egui-winit",
- "flate2",
- "glam",
- "half",
- "png 0.17.16",
- "pollster",
- "rayon",
- "wgpu",
- "winit",
 ]
 
 [[package]]

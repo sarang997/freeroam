@@ -48,7 +48,7 @@ impl Model {
     /// In how many forms it comes.
     pub const fn forms(self) -> usize {
         match self {
-            Model::Cedar | Model::Fir | Model::Pine | Model::Broadleaf | Model::Shrub => 3,
+            Model::Cedar | Model::Fir | Model::Pine | Model::Broadleaf | Model::Shrub | Model::Apple => 3,
             _ => 2,
         }
     }
@@ -79,6 +79,9 @@ pub fn shape_of(model: Model, luck: f64, dryness: f64) -> usize {
     let own = (luck * 41.).fract();
     let form = match model {
         Model::Shrub if own < 0.12 + dryness * 1.4 => 0,
+        // Two in leaf, and one in blossom.
+        Model::Apple if luck < world::BLOSSOM => 2,
+        Model::Apple => usize::from(own < 0.5),
         Model::Shrub => 1 + usize::from((luck * 173.).fract() < 0.34),
         _ => (own * model.forms() as f64) as usize,
     };

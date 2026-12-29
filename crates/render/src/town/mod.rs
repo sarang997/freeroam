@@ -110,8 +110,9 @@ fn make(land: &Land, ring: usize, key: Key) -> Made {
     let mut made = Made { vertices: vec![], indices: vec![], solid: 0, houses: vec![], pieces: vec![], bounds: [DVec3::INFINITY, DVec3::NEG_INFINITY] };
     let posts = world::street_on(land, x0, z0, size, &[]).posts;
     let inns: Vec<&world::Establishment> = world::establishments_of(land).iter().filter(|e| e.x >= x0 && e.x < x0 + size && e.z >= z0 && e.z < z0 + size).collect();
-    homes.truncate(HOUSES - inns.len());
-    if homes.is_empty() && posts.is_empty() && inns.is_empty() {
+    let stations: Vec<_> = land.stations.iter().filter(|a| a.x >= x0 && a.x < x0 + size && a.z >= z0 && a.z < z0 + size).collect();
+    homes.truncate(HOUSES - inns.len() - stations.len());
+    if homes.is_empty() && posts.is_empty() && inns.is_empty() && stations.is_empty() {
         return made;
     }
     let finish = if ring == 0 { Finish::Near } else { Finish::Middle };
@@ -141,6 +142,10 @@ fn make(land: &Land, ring: usize, key: Key) -> Made {
         let under = |x: f64, z: f64| if (x - x0 - size / 2.).abs().max((z - z0 - size / 2.).abs()) < size / 2. + MARGIN - step { ground(x, z) } else { land.height_at(x, z, &[]) };
         inns::build(e, [x0, z0], made.houses.len() as u8, finish, &under, &mut maker, &mut pieces);
         made.houses.push([(e.x - x0) as f32, e.y as f32, (e.z - z0) as f32, hours(e) + (e.seed & 0xff) as f32 / 256.]);
+    }
+    for a in stations {
+        scenery::town::stations::build(a,[x0,z0], made.houses.len() as u8,ring==0,&mut maker);
+        made.houses.push([(a.x-x0) as f32,a.y as f32,(a.z-z0) as f32,0.5]);
     }
     let before = made.houses.len();
     for (n, p) in posts.iter().enumerate().take(HOUSES - before) {

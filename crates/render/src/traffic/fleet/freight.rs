@@ -6,10 +6,10 @@ const BLUE: Mat = solid(0x116d8a);
 const WOOD: Mat = solid(0x984319);
 const GREEN: Mat = solid(0x00614c);
 
-pub(super) fn build(m: &mut Builder, enclosed: bool) {
+pub(super) fn build(m: &mut Builder, body:Body) {
     m.skirts(Goods, 1.165, -3.715, 3.715, 0.55, 1.147, DARK);
     m.block(v(0., 1.177, -1.185), v(2.39, 0.16, 5.197), WOOD);
-    if enclosed {
+    if body==Tanker { tank(m); } else if body==Parcel {
         box_body(m);
     } else {
         canvas(m);
@@ -92,7 +92,7 @@ pub(super) fn build(m: &mut Builder, enclosed: bool) {
         v(0., 1.852, -3.782),
         2.291,
         1.139,
-        if enclosed { WHITE } else { GOLD },
+        if body==Parcel { WHITE } else { GOLD },
     );
     m.end(v(0., 2.285, -3.794), 2.196, 0.191, sign(51));
     for s in SIDES {
@@ -250,6 +250,51 @@ fn chassis(m: &mut Builder) {
                 0.049,
                 BLACK,
             );
+        }
+    }
+}
+
+fn tank(m: &mut Builder) {
+    let n = if m.fine { 24 } else { 12 };
+    for i in 0..n {
+        let ring = |j: i32, z: f32| {
+            let (y, x) = (j as f32 * std::f32::consts::TAU / n as f32).sin_cos();
+            v(x * 1.1, 2.16 + y * 0.92, z)
+        };
+        let normal = ring(i, 0.) - v(0., 2.16, 0.);
+        let mat = if normal.y.abs() < 0.24 {
+            PAINT
+        } else if normal.y < -0.62 {
+            STEEL
+        } else {
+            WHITE
+        };
+        let corners = [ring(i, -3.66), ring(i + 1, -3.66), ring(i + 1, 1.23), ring(i, 1.23)];
+        m.face(corners, normal, mat);
+        for z in [-3.66, 1.23] {
+            let c = v(0., 2.16, z);
+            m.face([ring(i, z), ring(i + 1, z), c, c], v(0., 0., z), WHITE);
+            // Each sector is one triangle, so omit the repeated corner.
+            m.mesh.indices.truncate(m.mesh.indices.len() - 3);
+        }
+        if m.fine {
+            for z in [-3.48, -1.22, 1.04] {
+                m.bar(ring(i, z), ring(i + 1, z), 0.05, CHROME);
+            }
+        }
+    }
+    m.end(v(0., 2.14, -3.69), 1.08, 0.41, RED);
+    m.end(v(0., 2.14, -3.71), 0.91, 0.13, WHITE);
+    for z in [-2.45, 0.] {
+        m.block(v(0., 3.11, z), v(0.59, 0.11, 0.54), STEEL);
+    }
+    if m.fine {
+        for x in [0.43, 0.81] {
+            m.bar(v(x, 1., -3.78), v(x, 3.1, -3.78), 0.042, STEEL);
+        }
+        for i in 0..7 {
+            let y = 1.18 + i as f32 * 0.28;
+            m.bar(v(0.43, y, -3.78), v(0.81, y, -3.78), 0.037, STEEL);
         }
     }
 }

@@ -1,6 +1,6 @@
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::sync::OnceLock;
-use switchback_native::{
+use himachal_atlas::{
     lod::{Selection, MAX_PATCHES},
     scene::{fly_valley, Scene},
     terrain::Terrain,

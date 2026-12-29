@@ -1,6 +1,6 @@
 use anyhow::{bail, ensure, Context, Result};
 use std::{path::PathBuf, time::Instant};
-use switchback_native::{
+use himachal_atlas::{
     render::{self, Gpu, Renderer, Target},
     scene::{Scene, View, Weather},
     terrain::Terrain,
@@ -59,7 +59,7 @@ fn main() -> Result<()> {
                 size = (x.parse::<u32>()?, y.parse::<u32>()?);
             }
             "--help" | "-h" => {
-                println!("switchback-native [--place NAME] [--hour 0..24] [--weather clear|valley|mist|winter] [--overview] [--river] [--full-hd] [--view land|relief|lod|wire]\nOffscreen: --capture FILE.png or --bench FRAMES [--size 1600x900]");
+                println!("himachal-atlas [--place NAME] [--hour 0..24] [--weather clear|valley|mist|winter] [--overview] [--river] [--full-hd] [--view land|relief|lod|wire]\nOffscreen: --capture FILE.png or --bench FRAMES [--size 1600x900]");
                 return Ok(());
             }
             _ => bail!("unknown option {flag}"),

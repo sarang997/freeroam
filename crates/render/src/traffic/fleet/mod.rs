@@ -18,15 +18,16 @@ pub(super) enum Body {
     Tourer,
     Express,
     Parcel,
+    Tanker,
 }
 use Body::*;
-const CATALOGUE: [Body; 7] = [LocalBus, Goods, Taxi, Compact, Tourer, Express, Parcel];
+const CATALOGUE: [Body; 8] = [LocalBus, Goods, Taxi, Compact, Tourer, Express, Parcel, Tanker];
 pub(super) const COUNT: usize = CATALOGUE.len() * 2;
 impl Body {
     fn class(self) -> usize {
         match self {
             LocalBus | Express => 0,
-            Goods | Parcel => 1,
+            Goods | Parcel | Tanker => 1,
             Taxi | Tourer => 2,
             Compact => 3,
         }
@@ -39,8 +40,8 @@ impl Body {
         match (self, front) {
             (Express, _) => v(0.94, 0.935, if front { 4.81 } else { -4.81 }),
             (LocalBus, _) => v(0.91, 0.886, if front { 4.84 } else { -4.84 }),
-            (Goods | Parcel, true) => v(0.873, 1.02, 3.85),
-            (Goods | Parcel, false) => v(0.908, 0.986, -3.82),
+            (Goods | Parcel | Tanker, true) => v(0.873, 1.02, 3.85),
+            (Goods | Parcel | Tanker, false) => v(0.908, 0.986, -3.82),
             (Taxi, true) => v(0.55, 0.869, 2.18),
             (Taxi, false) => v(0.765, 0.74, -2.18),
             (Compact, true) => v(0.48, 0.57, 1.86),
@@ -56,7 +57,7 @@ impl Body {
         };
         match self {
             LocalBus => coach::build(&mut m),
-            Goods | Parcel => freight::build(&mut m, self == Parcel),
+            Goods | Parcel | Tanker => freight::build(&mut m, self),
             Express => express::build(&mut m),
             _ => light::build(&mut m, self),
         }
@@ -80,6 +81,7 @@ impl Body {
     pub fn finish(self, ride: &mut Ride, key: u32) {
         let palette: &[u32] = match self {
             Express => &[0x06589f, 0x3f206d, 0x03385f, 0x961843, 0x00796f],
+            Tanker => &[0xf29428, 0x11778b, 0xe95b20],
             Parcel => &[0xdd6234, 0x0d7d80, 0x3676a1, 0xa82323, 0xa55b28],
             LocalBus => &[0x007349, 0x0b6546, 0x147457, 0x00614e],
             Goods => &[0x137994, 0xc43823, 0xe37224, 0x1a846a, 0x3274ac],

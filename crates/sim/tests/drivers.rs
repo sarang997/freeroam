@@ -188,6 +188,17 @@ fn rain_calms_them_down() {
     assert!(wet.0 < dry.0 && wet.1 < dry.1 * 0.9, "{dry:?} {wet:?}");
 }
 
+/// Whether a stone from the hillside has hit a vehicle, which is nobody's fault.
+fn under_a_rock(j: &Journey, u: &RoadUser) -> bool {
+    let physics = &j.sim.physics;
+    physics.bodies[u.body].colliders().iter().any(|&c| {
+        physics.narrow_phase.contact_pairs_with(c).filter(|pair| pair.has_any_active_contact).any(|pair| {
+            let other = if pair.collider1 == c { pair.collider2 } else { pair.collider1 };
+            physics.colliders[other].collision_groups().memberships.bits() == sim::group::BARREL
+        })
+    })
+}
+
 /// Drives a truck from Kullu toward Manali at a pace, and counts who goes past it and who runs into it.
 fn among_them(pace: f64, seed: i32) -> (usize, usize, f64) {
     let land = land();
@@ -219,7 +230,7 @@ fn among_them(pace: f64, seed: i32) -> (usize, usize, f64) {
             // This driver backs out of a tight spot without looking.
             if u.mode() == Mode::Loose && !known.contains(&(u.index, u.jumps)) {
                 known.insert((u.index, u.jumps));
-                if backs {
+                if backs || under_a_rock(&j, u) {
                     continue;
                 }
                 struck.insert((u.index, u.jumps));

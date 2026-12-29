@@ -79,7 +79,9 @@ pub struct SiteBook {
 
 impl SiteBook {
     fn new(land: &Land) -> Self {
-        let all = find_sites(land);
+        Self::from_sites(find_sites(land))
+    }
+    pub(super) fn from_sites(all: Vec<Site>) -> Self {
         Self { cells: Cells::new(CELL, all.iter().map(|s| (s.x, s.z))), all }
     }
 
@@ -308,7 +310,7 @@ fn find_sites(land: &Land) -> Vec<Site> {
 }
 
 /// Whether another road runs through a place beside a road.
-fn crossed(land: &Land, x: f64, z: f64, road: usize, sample: usize, room: f64) -> bool {
+pub(super) fn crossed(land: &Land, x: f64, z: f64, road: usize, sample: usize, room: f64) -> bool {
     land.roads.iter().enumerate().any(|(l, r)| {
         if l != road {
             return [r.start, r.end].into_iter().flatten().any(|j| j.road == road && j.sample.abs_diff(sample) < 40);

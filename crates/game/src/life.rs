@@ -208,8 +208,9 @@ pub struct Hearths {
 
 impl Hearths {
     #[allow(clippy::too_many_arguments)]
-    pub fn show(&mut self, drive: &Drive, layer: &mut PeopleLayer, lamps: &mut Vec<Lamp>, air: &mut AirLayer, eye: DVec3, hour: f32, dt: f32) {
+    pub fn show(&mut self, drive: &Drive, layer: &mut PeopleLayer, hoses: &mut Vec<(DVec3,DVec3,f32)>, lamps: &mut Vec<Lamp>, air: &mut AirLayer, eye: DVec3, hour: f32, dt: f32) {
         layer.people.clear();
+        hoses.clear();
         lamps.clear();
         let (Some(side), true) = (&drive.wayside, self.shown && drive.flow.is_some()) else { return };
         let host = &side.hospitality;
@@ -234,6 +235,41 @@ impl Hearths {
         let puffs = self.due as u32;
         self.due -= puffs as f32;
         let wind = drive.weather.now.wind as f32;
+        for (id, a) in drive.land.stations.iter().enumerate() {
+            if (eye.x-a.x).abs().max((eye.z-a.z).abs()) > 180. { continue }
+            let flow = drive.flow.as_ref().unwrap();
+            for lane in 0..a.lanes {
+                let d = a.lane(lane);
+                if dusk > 0.02 {
+                    lamps.push(Lamp { at: v3(a.at(0.,d)) + DVec3::Y*4.2, colour: Vec3::new(0.86,0.93,1.) * dusk * 1.9, reach: 8., toward: Vec3::ZERO, edge: 0. });
+                }
+                let sale = flow.fuel.sale.filter(|s| (s.station,s.lane)==(id,lane) && !s.done);
+                let visit = flow.vehicles.iter().filter_map(|v|Some((v, v.service?)))
+                    .find(|(_, s)| (s.id,s.lane)==(id,lane) && !s.depart && s.elapsed>0.);
+                let elapsed = sale.map(|s|s.elapsed).or_else(||visit.map(|(_,s)|s.elapsed)).unwrap_or(0.);
+                if sale.is_some_and(|s| s.filled > 0.) || visit.is_some_and(|(_,s)| s.connected()) {
+                    let tanker = visit.is_some_and(|(_,s)|s.order.is_some());
+                    let source = v3(a.at(-0.45, d+1.77)) + DVec3::Y * if tanker {0.61} else {1.65};
+                    let end = if let Some((v,s)) = visit {
+                        v3(a.at(s.side*(1.-v.kind.length*0.29),d+v.kind.width*0.47))
+                    } else {
+                        let at = drive.at();
+                        let (u,depth) = a.local(at.x,at.z);
+                        let side = if depth > d+0.7 {0.35} else {0.86};
+                        v3(a.at(u-1.,depth+side))
+                    };
+                    hoses.push((source, end+DVec3::Y*0.91, if tanker {0.098} else {0.041}));
+                }
+                let walk = (elapsed/1.6).min(1.);
+                layer.people.push(Person {
+                    here: true, at: v3(a.at(-1.68 + walk*0.78, d+2.-walk*0.39)) + DVec3::Y * 0.19,
+                    yaw: (-a.hz).atan2(a.hx) as f32, trade: Trade::Attendant, woman: (id+lane)%4==0, size: 0.99, holds: None,
+                    moves: Moves { doing: if walk==0. {Doing::Wait} else if walk<1. {Doing::Walk} else {Doing::Work},
+                        luck: ((id+lane) as f32 * 0.618).fract(), pace: walk as f32 * 2., ..Moves::default() },
+                    jumps: (id*4+lane) as u32,
+                });
+            }
+        }
         for h in host.houses.iter().filter(|h| h.awake) {
             let far = eye.distance(DVec3::new(h.e.x, h.e.y, h.e.z)) as f32;
             let place = |[u, up, v]: [f64; 3]| v3(h.e.world(u, up, v));
@@ -432,6 +468,27 @@ mod tests {
         }
         println!("it rains {:.0} % of the time, in {spells} spells over {:.0} minutes of play", f64::from(wet) / 24., 240. * 60. / sim::PACE / HASTE);
         assert!((60..1000).contains(&wet) && spells > 5);
+    }
+
+    #[test]
+    fn a_drive_that_starts_with_the_showers_waved_off_starts_dry() {
+        let at = DVec3::new(4200., 380., -11000.);
+        let wish = Wish { rain: 0., clouds: 0.38, wind: 0.3, snow: 3900. };
+        let mut rainy = 0;
+        // Whatever hour the clock has given the weather.
+        for hour in 0..240 {
+            let begin = 12. + f64::from(hour);
+            let coming = sim::forecast(100, at.x, at.y, at.z, begin);
+            rainy += i32::from(coming.rain + coming.snow > 0.02);
+            let mut w = JourneyWeather::new(100, begin);
+            let mut showers = Showers { pass: true, ..Showers::default() };
+            showers.wave_off();
+            for second in 0..590 {
+                showers.blow(&mut w, wish, at, 1.);
+                assert!(w.now.rain == 0. && w.now.snow == 0. && w.wet == 0. && !showers.here, "wet after {second} s from hour {begin}");
+            }
+        }
+        assert!(rainy > 10, "only {rainy} of the starts would have been wet");
     }
 
     #[test]

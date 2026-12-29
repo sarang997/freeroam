@@ -58,7 +58,7 @@ fn crown(model: Model, form: usize) -> Crown {
             boughs: 20, clumps: 150, size: 0.04, tall: 1.6, pull: 0.12, trunk: 0.0125, crooked: 0.015, climb: 0.93, ..plain
         },
         Model::Apple => Crown {
-            leaves: &[Layer::Blossom], tint: [1., 1., 1.], bark_tint: [0.95, 0.92, 0.9], from: 0.26, heart: 0.6, boughs: if first { 7 } else { 5 }, clumps: 104, size: 0.13, pull: 0.28, trunk: 0.034, crooked: 0.12, climb: 0.4, ..plain
+            leaves: if form == 2 { &[Layer::Blossom] } else { &[Layer::Broad] }, tint: if form == 2 { [1., 1., 1.] } else { [1., 1., 0.84] }, bark_tint: [0.95, 0.92, 0.9], from: if first { 0.26 } else { 0.2 }, heart: 0.6, boughs: if first { 7 } else { 5 }, clumps: 104, size: 0.13, pull: 0.28, trunk: 0.034, crooked: 0.12, climb: 0.4, ..plain
         },
         Model::Rhododendron => Crown {
             leaves: &[Layer::Rhododendron], tint: [1., 1., 1.], bark_tint: [1., 0.82, 0.74], from: 0.2, heart: 0.58, boughs: 9, clumps: 116, size: 0.115, pull: 0.26, stems: if first { 3 } else { 2 }, trunk: 0.024, crooked: 0.2, climb: 0.5, ..plain
@@ -107,7 +107,7 @@ pub fn tree(m: &mut Maker, model: Model, form: usize) {
         let lean = if w.stems > 1 { aspect * 0.42 } else { aspect * 0.08 };
         let top = if w.stems > 1 { w.heart + 0.12 - s as f32 * 0.05 } else { (w.heart + 0.3).min(0.9) };
         let gap = if w.stems > 1 { w.trunk * 1.2 } else { 0. };
-        let (points, radii) = trunk(m, s, [a.sin() * gap, 0., a.cos() * gap], [a.sin() * lean, top, a.cos() * lean], w.trunk * if w.stems > 1 { 0.82 } else { 1. }, 0.22, if full { 6 } else { 2 }, w.crooked);
+        let (points, radii) = trunk(m, s, [a.sin() * gap, 0., a.cos() * gap], [a.sin() * lean, top, a.cos() * lean], w.trunk * if w.stems > 1 { 0.82 } else { 1. }, 0.22, 6, w.crooked);
         let open = |p: V3| if p[1] < w.from { 0.85 - p[1] * 0.4 } else { 0.5 };
         if full || s < 2 {
             m.tube(&points, &radii, if full { 8 } else { 4 }, w.bark, w.bark_tint, 2., 0.13, |p| sway(p) * 0.4, open);
@@ -146,17 +146,20 @@ pub fn tree(m: &mut Maker, model: Model, form: usize) {
 
     let clumps = if full { w.clumps } else { (w.clumps as f32 * if w.hangs { 0.32 } else { 0.24 }) as usize };
     let size = if full { w.size } else { w.size * if w.hangs { 1.5 } else { 1.85 } };
-    for c in 0..clumps {
-        let t = (c as f32 + 0.5) / clumps as f32;
+    // Pick whole clumps from the detailed crown, including their colours
+    // and branch attachments. Keep a sample from each height interval.
+    for slot in 0..clumps {
+        let c = ((2 * slot + 1) * w.clumps) / (2 * clumps);
+        let t = (c as f32 + 0.5) / w.clumps as f32;
         let rise = (t + (m.luck(c, 0) - 0.5) * 0.1).clamp(0., 1.);
         let angle = c as f32 * 2.399_963 + (m.luck(c, 1) - 0.5) * 0.9;
         // Every sixth or so is a small spray that sticks out of the outline.
-        let stray = full && m.luck(c, 9) < 0.2;
+        let stray = m.luck(c, 9) < 0.2;
         let share = if stray { m.between(c, 2, 1.02, 1.16) } else { (0.3 + m.luck(c, 2) * 0.7).sqrt() };
         // Crowns bulge here and give way there.
         let lumps = 0.86 + 0.22 * (angle * 2. + rise * 5. + m.luck(0, 45) * 6.).sin() * (rise * 9. + angle + m.luck(0, 46) * 6.).cos();
-        let room = (aspect * (w.reach)(rise) * lumps - size * 0.5).max(aspect * 0.04);
-        let mut at: V3 = [angle.sin() * room * share, w.from + size * 0.3 + (1. - w.from - size * 0.95) * rise, angle.cos() * room * share];
+        let room = (aspect * (w.reach)(rise) * lumps - w.size * 0.5).max(aspect * 0.04);
+        let mut at: V3 = [angle.sin() * room * share, w.from + w.size * 0.3 + (1. - w.from - w.size * 0.95) * rise, angle.cos() * room * share];
         let far = |b: &Bough| {
             let d = sub(b.end, at);
             d[0] * d[0] + d[1] * d[1] * 1.3 + d[2] * d[2]
@@ -338,13 +341,15 @@ fn bush(m: &mut Maker) {
         m.grid(first[0], 2, 2);
     }
     let clumps = if m.full { 30 } else { 7 };
-    for c in 0..clumps {
-        let t = (c as f32 + 0.5) / clumps as f32;
+    for slot in 0..clumps {
+        let c = ((2 * slot + 1) * 30) / (2 * clumps);
+        let t = (c as f32 + 0.5) / 30.;
         let angle = c as f32 * 2.399_963 + m.luck(c, 1) * 0.6;
-        let size = m.between(c, 2, 0.2, 0.29) * if m.full { 1. } else { 1.6 };
+        let base = m.between(c, 2, 0.2, 0.29);
+        let size = base * if m.full { 1. } else { 1.6 };
         let round = (1. - (t * 1.06 - 0.12).max(0.).powi(2)).max(0.).sqrt();
-        let out = (aspect * round - size * 0.5) * m.between(c, 3, 0.76, 1.08);
-        let at = [angle.sin() * out, 0.12 + t * (0.94 - size * 0.7), angle.cos() * out];
+        let out = (aspect * round - base * 0.5) * m.between(c, 3, 0.76, 1.08);
+        let at = [angle.sin() * out, 0.12 + t * (0.94 - base * 0.7), angle.cos() * out];
         let tone = m.between(c, 6, 0.8, 1.);
         let clump = Clump { at, size, tall: 1., lump: [at[0] * 0.5, 0.25, at[2] * 0.5], heart, aspect, from: 0., layer: Layer::Broad, tint: [0.9 * tone, 0.98 * tone, 0.9 * tone], beat: m.luck(c, 8), sway: &sway };
         leaves(m, &clump, c);

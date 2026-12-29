@@ -1,6 +1,8 @@
 //! The map from Delhi to Spiti.
 pub mod building;
 mod cells;
+mod stations;
+pub use stations::Station;
 pub mod climate;
 pub mod cubic;
 pub mod fields;
@@ -10,6 +12,7 @@ pub mod land;
 mod lattice;
 pub mod material;
 pub mod net;
+mod orchards;
 pub mod pack;
 pub mod parking;
 pub use parking::*;

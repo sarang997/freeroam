@@ -45,6 +45,7 @@ struct Part {
     lamps: [f32; 4],
     /// Share of the pixels that are drawn, as in `instances.wgsl`, and 1 for wheels.
     more: [f32; 4],
+    dents: [[f32; 4]; 2],
 }
 
 #[repr(C)]
@@ -72,6 +73,7 @@ pub struct TrafficLayer {
     vertices: w::Buffer,
     indices: w::Buffer,
     shapes: Vec<Shape>,
+    damaged: [usize; LOADS],
     parts: w::Buffer,
     glares: w::Buffer,
     group: w::BindGroup,
@@ -82,6 +84,9 @@ pub struct TrafficLayer {
     glare: w::RenderPipeline,
     parking: fleet::parking::Parking,
     stops: Vec<stops::Stop>,
+    /// Connections in world metres. Only nearby, attached lines use instances.
+    pub hoses: Vec<(DVec3, DVec3, f32)>,
+    hose_shape: usize,
     rides: Vec<Ride>,
     gone: Vec<Ride>,
     dice: Dice,
@@ -105,6 +110,16 @@ impl TrafficLayer {
         meshes.extend(fleet::meshes());
         meshes.extend(cargo::loads());
         meshes.extend(stops::meshes(&props));
+        let damaged = std::array::from_fn(|i| {
+            if i % 2 != 0 || (12..SHAPES).contains(&i) { return i; }
+            let shape = meshes.len();
+            meshes.push(crate::crumple::panels(&meshes[i]));
+            shape
+        });
+        let hose_shape = meshes.len();
+        let mut section = scenery::Mesh::default();
+        cargo::block(&mut section, [0.; 3], [1.; 3], 0x192128);
+        meshes.push(section);
         let (vertices, indices, shapes) = pool(&core.device, "traffic", &meshes);
         let atlas = array_texture(&core.device, &core.queue, "traffic atlas", &props.atlas, Mips::Average);
         let signs = array_texture(&core.device, &core.queue, "fleet paint", &fleet::atlas()?, Mips::Average);
@@ -132,13 +147,15 @@ impl TrafficLayer {
             entries: &[w::BindGroupEntry { binding: 0, resource: parts.as_entire_binding() }, w::BindGroupEntry { binding: 1, resource: w::BindingResource::TextureView(&atlas) }, w::BindGroupEntry { binding: 2, resource: w::BindingResource::TextureView(&signs) }],
         });
         let glare_group = d.create_bind_group(&w::BindGroupDescriptor { label: Some("traffic glare"), layout: &glare_layout, entries: &[w::BindGroupEntry { binding: 0, resource: glares.as_entire_binding() }] });
-        let shader = core.shader("traffic", &[include_str!("traffic.wgsl")]);
+        let shader = core.shader("traffic", &[include_str!("../crumple.wgsl"), include_str!("traffic.wgsl")]);
         let make = |kind, fragment| core.pipeline(&Paint { groups: &[&layout], buffers: &[VERTEX], fragment, ..Paint::new("traffic", &shader, kind) });
         let shine = core.shader("traffic glare", &[include_str!("glare.wgsl")]);
         let glare = core.pipeline(&Paint { groups: &[&glare_layout], cull: None, ..Paint::new("traffic glare", &shine, Kind::Add) });
         Ok(Self {
             parking: fleet::parking::Parking::new(land),
             stops: stops::all(land),
+            hose_shape,
+            hoses: Vec::new(),
             solid: make(Kind::Opaque, Some("fragment")),
             fading: make(Kind::Opaque, Some("fading_fragment")),
             shadow: make(Kind::Shadow, None),
@@ -146,6 +163,7 @@ impl TrafficLayer {
             vertices,
             indices,
             shapes,
+            damaged,
             parts,
             glares,
             group,
@@ -267,10 +285,11 @@ impl TrafficLayer {
                 for &(level, fade) in levels {
                     let part = |m: Mat4, wheel: f32| {
                         let r = m.transpose();
-                        Part { rows: [r.x_axis.to_array(), r.y_axis.to_array(), r.z_axis.to_array()], paint: ride.paint.extend(ride.dirt).to_array(), lamps: *lamps, more: [fade, wheel, car.name as f32, (ride.trim + 8 * u32::from(car.boarding.is_some()) + 16 * ride.plate + 256 * u32::from(ride.reversing())) as f32] }
+                        Part { rows: [r.x_axis.to_array(), r.y_axis.to_array(), r.z_axis.to_array()], paint: ride.paint.extend(ride.dirt).to_array(), lamps: *lamps, dents: if wheel == 0. { car.dents } else { [[0.; 4]; 2] }, more: [fade, wheel, car.name as f32, (ride.trim + 8 * u32::from(car.boarding.is_some()) + 16 * ride.plate + 256 * u32::from(ride.reversing())) as f32] }
                     };
                     let shape = ride.variant.map_or(car.name * 2, fleet::Body::mesh);
-                    self.sorted.push((shape + level, part(body, 0.)));
+                    let shape = if car.dents[0][3] != 0. { self.damaged[shape + level] } else { shape + level };
+                    self.sorted.push((shape, part(body, 0.)));
                     if ride.trim < 3 && (v == 0 || far < WHEEL_SHADOWS) {
                         let load = match car.name { 0 if ride.variant != Some(fleet::Body::Express) => Some(0), 2 if ride.variant != Some(fleet::Body::Tourer) => Some(1), 4 => Some(2), _ => None };
                         if let Some(n) = load {
@@ -292,6 +311,25 @@ impl TrafficLayer {
                 }
             }
             for stop in &self.stops { stop.draw(view, v, &mut self.sorted); }
+            if v == 0 {
+                for &(a, b, width) in &self.hoses {
+                    let (from, to) = (view.rel(a), view.rel(b));
+                    if from.length_squared() > 55.*55. { continue }
+                    let mut start = from;
+                    for step in 1..=8 {
+                        let t = step as f32 / 8.;
+                        let end = from.lerp(to, t) - Vec3::Y * (1.56 * t * (1.-t));
+                        let d = end - start;
+                        let turn = glam::Quat::from_rotation_arc(Vec3::Z, d.normalize_or(Vec3::Z));
+                        let m = Mat4::from_scale_rotation_translation(Vec3::new(width, width, d.length()+0.012), turn, (start+end)*0.5).transpose();
+                        self.sorted.push((self.hose_shape, Part {
+                            rows: [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array()],
+                            paint: [0.1; 4], lamps: [0.; 4], more: [1., 0., 0., 0.], dents: [[0.; 4]; 2],
+                        }));
+                        start = end;
+                    }
+                }
+            }
             self.sorted.truncate(PARTS - self.packed.len());
             let key = |(shape, part): &(usize, Part)| (*shape, part.more[0] < 1.);
             self.sorted.sort_unstable_by_key(key);

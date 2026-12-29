@@ -373,3 +373,15 @@ pub fn kitchen(rate: f64) -> Vec<f32> {
     }
     level(out, 0.07)
 }
+
+/// Soft motor harmonics and a band of rushing liquid, periodic over two seconds.
+pub fn pump(rate: f64) -> Vec<f32> {
+    let n = round(2. * rate) as usize;
+    let mut out = filter_loop(noise(n, &Random::new(423)), rate, &[(Band, 690., 0.86)]);
+    for (i, v) in out.iter_mut().enumerate() {
+        let t = TAU * i as f64 / n as f64;
+        let hum = (199. * t).sin() + 0.35 * (398. * t).sin();
+        *v += (0.16 * hum * (1. + 0.08 * (13. * t).sin())) as f32;
+    }
+    level(out, 0.1)
+}

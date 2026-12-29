@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "switchback"
+name = "freeroam"
 path = "src/main.rs"
 
 [dependencies]

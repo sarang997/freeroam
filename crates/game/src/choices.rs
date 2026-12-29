@@ -2,8 +2,6 @@
 use crate::light::{self, Lighting, Nightly};
 use std::path::Path;
 
-pub const FILE: &str = "out/cache/choices.txt";
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Choices {
     /// 0 to 1.

@@ -24,7 +24,9 @@ impl Overlay {
         let output = self.ctx.run(raw, |ctx| self.panel.show(ctx, stage, info));
         stage.renderer.core.settings.scale = self.panel.resolution.scale(info.size[1]);
         let begun = Instant::now();
-        stage.draw(view, info.size, info.dt.min(0.1).into());
+        // Nothing moves in the picture behind the menu.
+        let dt = if self.panel.paused() { 0. } else { info.dt.min(0.1) };
+        stage.draw(view, info.size, dt.into());
         self.panel.encode_ms = begun.elapsed().as_secs_f32() * 1000.;
 
         let screen = ScreenDescriptor { size_in_pixels: info.size, pixels_per_point: output.pixels_per_point };

@@ -121,7 +121,7 @@ const BRAKE: f64 = 2.2;
 /// Gap left to something parked, which is enough to steer around it. Long vehicles need more.
 const STAND_OFF: f64 = 5.4;
 const HARDEST: f64 = 7.5;
-const ON_ROAD: InteractionGroups = groups(group::TRAFFIC, group::TRUCK | group::BARREL);
+const ON_ROAD: InteractionGroups = groups(group::TRAFFIC, group::TRUCK | group::BARREL | group::WRECK);
 const KNOCKED: InteractionGroups = groups(group::TRAFFIC, group::ALL);
 
 /// Anything on the road that others must allow for.
@@ -148,6 +148,7 @@ pub struct Bystander {
 
 #[derive(Clone, Debug)]
 pub struct Vehicle {
+    pub fuel: crate::fuel::Tank,
     pub index: usize,
     pub kind: &'static VehicleKind,
     pub name: VehicleName,
@@ -193,6 +194,7 @@ impl Vehicle {
             .collision_groups(ON_ROAD);
         let collider = physics.create_collider(shape, Some(body));
         Self {
+            fuel: crate::fuel::Tank::new(name,0.65),
             index,
             kind,
             name,
@@ -259,7 +261,7 @@ impl Vehicle {
     }
 
     /// Lets go of the vehicle, so that it falls and hits things like anything else, or takes hold of it again.
-    fn hold(&self, physics: &mut Physics, loose: bool) {
+    pub(crate) fn hold(&self, physics: &mut Physics, loose: bool) {
         physics.body_mut(self.body).set_gravity_scale(if loose { 1.0 } else { 0.0 }, true);
         physics.collider_mut(self.collider).set_collision_groups(if loose { KNOCKED } else { ON_ROAD });
     }
@@ -273,6 +275,14 @@ impl Vehicle {
         self.enter(physics, Mode::Loose);
         self.hold(physics, true);
         true
+    }
+
+    /// A loose vehicle can hit another lane follower. This also lets it hit
+    /// a vehicle still under the simpler road controller.
+    pub(crate) fn release(&mut self, physics: &mut Physics) {
+        self.enter(physics, Mode::Loose);
+        physics.body_mut(self.body).set_gravity_scale(1., true);
+        physics.collider_mut(self.collider).set_collision_groups(groups(group::TRAFFIC | group::WRECK, group::ALL));
     }
 
     /// Gives the body the velocity that takes it from where it was to where it is now, or takes it out of the physics world.

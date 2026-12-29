@@ -1,6 +1,6 @@
 //! Repeatable offscreen tools. Only these paths explicitly wait for GPU completion.
 use super::*;
-use switchback_native::scene::fly_valley;
+use himachal_atlas::scene::fly_valley;
 use wgpu as w;
 
 pub fn capture(

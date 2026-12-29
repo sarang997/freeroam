@@ -1,4 +1,6 @@
 //! Atlas's panels over the picture: title, buttons, guide, map, light and air, and the frame inspector.
+mod fuel;
+mod pause;
 use crate::cabin::{Cabin, Engine};
 use crate::choices::Choices;
 use crate::light::{self, Lighting, Nightly};
@@ -55,6 +57,8 @@ pub struct Panel {
     map: bool,
     stats: bool,
     hidden: bool,
+    /// The menu that holds the game still, while it is open.
+    pause: Option<pause::Page>,
     search: String,
     /// Whether a place on the map puts the truck there, rather than the free camera.
     driving: bool,
@@ -157,6 +161,7 @@ impl Panel {
             map: false,
             stats: false,
             hidden: false,
+            pause: None,
             search: String::new(),
             driving: true,
             going: None,
@@ -177,13 +182,23 @@ impl Panel {
     pub fn key(&mut self, key: KeyCode, stage: &mut Stage) -> bool {
         use KeyCode::*;
         const PLACES: [KeyCode; 8] = [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8];
+        if self.paused() {
+            match key {
+                Escape => self.back(),
+                // The window still changes its size.
+                F11 => return false,
+                _ => {}
+            }
+            return true;
+        }
         let study = |stage: &mut Stage, to| stage.study = if stage.study == to { Study::Land } else { to };
         match key {
-            Escape if self.hidden => self.hidden = false,
-            Escape => {
+            // Whatever is open closes first.
+            Escape if self.map || self.light || self.stats || self.flight.is_some() => {
                 (self.map, self.light, self.stats) = (false, false, false);
                 self.flight = None;
             }
+            Escape => self.halt(),
             KeyH => self.hidden = !self.hidden,
             KeyM => (self.map, self.hidden) = (!self.map, false),
             // While driving, L is the switch of the headlamps.
@@ -207,6 +222,7 @@ impl Panel {
             F7 => self.leave(|| {
                 stage.bird_watch();
             }),
+            F10 => self.leave(|| stage.next_station()),
             F9 => self.leave(|| {
                 stage.next_dhaba();
             }),
@@ -308,13 +324,21 @@ impl Panel {
             }
         }
         self.say(ctx, info.dt);
+        if self.pause.is_some() {
+            self.menu(ctx);
+            return;
+        }
         // Somebody presses the pedal of a truck whose engine is off.
-        if stage.fly.is_none() && stage.drive.cabin.asked < 1.5 && stage.drive.cabin.engine == Engine::Off {
+        if stage.fly.is_none() && stage.drive.flow.as_ref().is_none_or(|f| f.fuel.nearby.is_none()) && stage.drive.truck().fuel.litres > 0. && stage.drive.cabin.asked < 1.5 && stage.drive.cabin.engine == Engine::Off {
             e::Area::new("asleep".into()).anchor(Align2::CENTER_BOTTOM, [0., -96.]).show(ctx, |ui| glass().show(ui, |ui| ui.label("The engine is off. Press E to start it.")));
+        }
+        if stage.fly.is_none() && stage.drive.labours() {
+            e::Area::new("labours".into()).anchor(Align2::CENTER_BOTTOM, [0., -96.]).show(ctx, |ui| glass().show(ui, |ui| ui.label("Steep ground. Press Z for low range 4x4.")));
         }
         if self.hidden {
             return;
         }
+        if stage.fly.is_none() && !self.map { fuel::show(ctx,stage); }
         self.title(ctx, stage);
         self.navigation(ctx, stage);
         if self.map {
@@ -345,7 +369,7 @@ impl Panel {
         e::Area::new("title".into()).movable(false).anchor(Align2::LEFT_TOP, [18., 18.]).show(ctx, |ui| {
             glass().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(tag("SWITCHBACK   /   03"));
+                    ui.label(tag("FREEROAM"));
                     ui.separator();
                     ui.label(R::new(name).size(18.).strong());
                     ui.label(small(&format!("  {:02}:{:02}", minutes / 60, minutes % 60)));
@@ -377,6 +401,9 @@ impl Panel {
                     if button(ui, "Stats   I", self.stats) {
                         self.stats = !self.stats;
                     }
+                    if button(ui, "Menu   Esc", false) {
+                        self.halt();
+                    }
                 });
             });
         });
@@ -407,21 +434,24 @@ impl Panel {
                 Engine::Cranking => ui.label(tag("STARTING")),
                 Engine::Off => ui.label(tag("ENGINE OFF")),
             };
+            let tank = &stage.drive.truck().fuel;
+            ui.label(R::new(format!("{:.1} L", tank.litres)).monospace().color(if tank.share()<0.15 { GOLD } else { TEXT }))
+                .on_hover_text(format!("{}   {:.0}% of {:.0} L", tank.grade.name(), tank.share()*100., tank.capacity));
             telltales(ui, cabin);
             ui.separator();
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
                 if stage.drive.parked {
-                    ui.label(small("E start the engine    Drag to look around    Scroll nearer or farther    F fly out and explore"));
+                    ui.label(small("E start the engine    Drag to look around    Scroll to zoom    F fly    F10 fuel"));
                     ui.label(small("L headlamps    K high beam    /  hazard lamps    C camera    [  ]  time of day"));
                     return;
                 }
-                ui.label(small("WASD drive    Space handbrake    Z low range    R hold to recover    T horn    C camera    F fly    F7 birds    F8 rockfall    F9 dhabas"));
+                ui.label(small("WASD drive    Space handbrake    Z low range    R hold to recover    T horn    C camera    F fly    F7 birds    F8 rockfall    F9 dhabas    F10 fuel"));
                 ui.label(small("E engine off    L headlamps    K high beam    <  >  indicators    /  hazard lamps"));
             });
         }
         ui.separator();
-        ui.label(small("H hide"));
+        ui.label(small("H hide    Esc menu"));
     }
 
     fn places(&mut self, ctx: &e::Context, stage: &mut Stage) {
@@ -440,6 +470,11 @@ impl Panel {
                     rect.min + vec2(uv.x, uv.y) * size
                 };
                 let paint = ui.painter().with_clip_rect(rect);
+                for a in &land.stations {
+                    let p = to_screen(a.x,a.z);
+                    paint.circle_filled(p, 3.7, INK);
+                    paint.circle_filled(p, 2.4, MINT);
+                }
                 for name in ["Kaza", "Manali", "Delhi", "Shimla", "Chandigarh", "Kullu", "Keylong", "Aut"] {
                     let Some(place) = land.data.places.iter().find(|p| p.name.eq_ignore_ascii_case(name)) else { continue };
                     let p = to_screen(place.x, place.z);
@@ -564,6 +599,9 @@ impl Panel {
                         self.leave(|| {
                             stage.bird_watch();
                         });
+                    }
+                    if button(ui, "Fuel   F10", false) {
+                        self.leave(|| stage.next_station());
                     }
                     if button(ui, "Next dhaba   F9", false) {
                         self.leave(|| {

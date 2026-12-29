@@ -1,4 +1,4 @@
-"""Bake Switchback's small sign and window atlas. Run with Pillow and PyObjC on macOS."""
+"""Bake Freeroam's small sign and window atlas. Run with Pillow and PyObjC on macOS."""
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 import math

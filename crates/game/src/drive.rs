@@ -29,6 +29,7 @@ struct Spot {
 
 pub struct Drive {
     pub sim: SimWorld,
+    pub damage: sim::Damage,
     /// Everyone else on the road, once it has been opened to them.
     pub flow: Option<RoadTraffic>,
     /// Those on foot and the hills above the road, once somebody has let them in.
@@ -77,13 +78,22 @@ impl Drive {
         let (roaming, mut sim) = Roaming::new(land.clone(), start, Supply::Background);
         sim.add_truck(TRUCK, None);
         let now = moment(&sim);
-        Self { sim, flow: None, wayside: None, weather: JourneyWeather::new(100, 12.), hour: 12., horn: false, cabin: Cabin::default(), parked: false, cuts: 0, gathered: (0., 0.), spots: Default::default(), tunnels: tunnels_of(&land.roads), near: vec![], land, roaming, clock: FixedClock::new(sim::MAX_CATCH_UP_STEPS), before: now, now }
+        Self { sim, damage: Default::default(), flow: None, wayside: None, weather: JourneyWeather::new(100, 12.), hour: 12., horn: false, cabin: Cabin::default(), parked: false, cuts: 0, gathered: (0., 0.), spots: Default::default(), tunnels: tunnels_of(&land.roads), near: vec![], land, roaming, clock: FixedClock::new(sim::MAX_CATCH_UP_STEPS), before: now, now }
     }
 
     /// Lets other vehicles onto the roads.
     pub fn open_road(&mut self, hour: f32) {
+        self.reopen_road(hour, None)
+    }
+    pub fn reopen_road(&mut self, hour: f32, old: Option<sim::fuel::Network>) {
         let mut flow = RoadTraffic::new(self.land.clone(), &mut self.sim);
+        if let Some(mut n) = old {
+            n.sale = None;
+            n.nearby = None;
+            flow.fuel = n;
+        }
         flow.varied_drivers = true;
+        flow.wheel_physics = true;
         flow.bus_service = (5.5..21.).contains(&hour);
         flow.set_traffic_hour(hour.into());
         flow.bustle = bustle(hour.into(), self.now.at.y);
@@ -158,6 +168,7 @@ impl Drive {
             let loose = v.mode() == Mode::Loose;
             let mut car = Car {
                 here: v.here,
+                tanker:v.tanker,
                 name: v.name as usize,
                 boarding: v.halt.filter(|h| h.arrived && h.visit.is_none() && v.name as usize == 0 && !loose)
                     .map(|h| (v.road, (h.s / world::ROAD_STEP).round() as usize, v.dir)),
@@ -172,11 +183,14 @@ impl Drive {
                 signal: v.signal(),
                 size: [v.kind.width, v.kind.height, v.kind.length].map(|v| v as f32),
                 wheelbase: v.kind.wheelbase as f32,
-                ground: [0.; 6],
+                ground: if v.ride.active { v.ride.travel } else { [0.; 6] },
+                physical_steer: v.ride.active.then_some(v.ride.steer),
+                dents: v.ride.damage.0,
             };
             // Each wheel follows the ground that the player's own wheels feel, while it is near enough to be seen.
             let (x, z) = (at.x - self.sim.origin.0, at.z - self.sim.origin.1);
-            if v.here && !loose && at.distance_squared(eye) < 140. * 140. && x.abs().max(z.abs()) < 180. {
+            // The graded pump bays are planar and the parked pose already follows their slope.
+            if v.here && !loose && !v.ride.active && !(car.silent && v.service.is_some()) && at.distance_squared(eye) < 140. * 140. && x.abs().max(z.abs()) < 180. {
                 for (up, place) in car.ground.iter_mut().zip(WHEELS[car.name].places) {
                     let p = turn * Vec3::new(place[0], 0., place[1]);
                     let off = self.sim.map.height_at(x + f64::from(p.x), z + f64::from(p.z)) - at.y - f64::from(p.y);
@@ -194,12 +208,20 @@ impl Drive {
 
     /// Exactly one tick.
     pub fn step(&mut self, mut input: ControlInput) {
+        if self.truck().fuel.litres<=0. {self.cabin.engine=crate::cabin::Engine::Off;}
         let running = self.cabin.running();
+        if running {
+            let speed=self.speed() as f64;
+            let truck=&mut self.sim.trucks[0];
+            let load=truck.throttle()*(0.55+truck.rpm()/4800.);
+            truck.fuel.burn(speed,load,sim::STEP_SECONDS);
+        }
         self.parked = !running && (self.parked || self.speed().abs() < 0.5);
         input.handbrake |= self.parked;
         self.sim.trucks[0].running = running;
         self.sim.begin_step(&[(TRUCK, input)]);
         if let Some(flow) = &mut self.flow {
+            if self.cabin.engine != crate::cabin::Engine::Off { flow.fuel.sale = None; }
             if self.horn && self.sim.tick % 15 == 0 {
                 flow.hear(self.now.at.x, self.now.at.z);
             }
@@ -227,6 +249,7 @@ impl Drive {
             side.step(&mut self.sim, flow, &self.weather, self.hour.into(), self.horn);
         }
         self.sim.finish_step();
+        self.damage.observe(&self.sim.physics, self.sim.trucks[0].body);
         if let Some(flow) = &mut self.flow {
             flow.after_step(&mut self.sim);
             if let Some(side) = &mut self.wayside {
@@ -266,6 +289,8 @@ impl Drive {
         }
         let SimWorld { trucks, map, physics, .. } = &mut self.sim;
         trucks[0].recover(map, physics, pad);
+        if trucks[0].fuel.litres<=0. {trucks[0].fuel.litres=5.;}
+        self.damage = Default::default();
         self.now = moment(&self.sim);
         self.before = self.now;
     }
@@ -294,6 +319,13 @@ impl Drive {
     }
     pub fn braking(&self) -> (bool, bool) {
         (self.now.pose.braking, self.now.pose.reversing)
+    }
+    /// Whether low range would help: hard on the pedal in high range, off the tarmac, nose up and hardly moving.
+    pub fn labours(&self) -> bool {
+        let truck = self.truck();
+        let q = truck.rotation(&self.sim.physics);
+        let nose = 2. * (q.y * q.z - q.w * q.x);
+        !truck.is_low_range() && nose > 0.17 && truck.throttle() > 0.5 && self.speed().abs() < 3. && truck.wheels.iter().all(|w| w.surface != world::Surface::Tarmac)
     }
     /// Metres each second along the nose.
     pub fn speed(&self) -> f32 {
@@ -416,6 +448,57 @@ mod tests {
     fn land() -> Arc<Land> {
         static LAND: std::sync::OnceLock<Arc<Land>> = std::sync::OnceLock::new();
         LAND.get_or_init(|| Arc::new(Land::load(include_bytes!("../../../assets/himachal.world")).unwrap().enliven())).clone()
+    }
+
+    #[test]
+    fn fuel_run_balances_the_queue_delivery_player_sale_and_recovery() {
+        let land = Arc::new(Land::load(include_bytes!("../../../assets/himachal.world")).unwrap().enliven().with_stations());
+        let (id, &a) = land.stations.iter().enumerate().filter(|(_, a)| a.lanes == 3).min_by_key(|(_, a)| (a.x - KULLU.0).hypot(a.z - KULLU.1) as u32).unwrap();
+        let p = a.at(-45., -2.);
+        let mut d = Drive::new(land, (p.x, p.z), a.way);
+        d.open_road(10.);
+        let flow = d.flow.as_mut().unwrap();
+        assert!(flow.vehicles.iter().filter(|v| v.service.is_some_and(|s| s.id == id && s.lane == 0)).count() >= 2);
+        let initial = flow.fuel.stock[id].bins.iter().map(|r| r.litres).sum::<f64>();
+        d.cabin.engine = crate::cabin::Engine::Off;
+        for _ in 0..60 * 160 {
+            d.step(sim::NEUTRAL_INPUT);
+        }
+        let f = d.flow.as_ref().unwrap();
+        let stock = &f.fuel.stock[id];
+        assert!(stock.sold > 30.);
+        assert_eq!(f.fuel.delivered, 1);
+        assert!((stock.delivered - 3500.).abs() < 1e-6);
+        let remain = stock.bins.iter().map(|r| r.litres).sum::<f64>();
+        assert!((initial + stock.delivered - stock.sold - remain).abs() < 1e-6);
+
+        // Test the real player, including the moving physics origin and the parking brake.
+        let p = a.at(0., a.lane(1));
+        let SimWorld { trucks, map, physics, origin, .. } = &mut d.sim;
+        trucks[0].place_at(map, physics, SpawnPad { x: p.x - origin.0, z: p.z - origin.1, yaw: a.hx.atan2(a.hz) });
+        for _ in 0..120 {
+            d.step(sim::NEUTRAL_INPUT);
+        }
+        let before = d.truck().fuel.litres;
+        let net = &mut d.flow.as_mut().unwrap().fuel;
+        assert_eq!(net.nearby, Some((id, 1)));
+        net.request(10.);
+        for _ in 0..720 {
+            d.step(sim::NEUTRAL_INPUT);
+        }
+        assert!(d.flow.as_ref().unwrap().fuel.sale.unwrap().done);
+        assert!((d.truck().fuel.litres - before - 10.).abs() < 1e-6);
+        d.cabin.work(crate::input::Action::Engine);
+        d.step(sim::NEUTRAL_INPUT);
+        assert!(d.flow.as_ref().unwrap().fuel.sale.is_none());
+        d.sim.trucks[0].fuel.litres = 0.;
+        d.cabin.engine = crate::cabin::Engine::Running;
+        d.step(sim::NEUTRAL_INPUT);
+        assert!(d.cabin.engine == crate::cabin::Engine::Off);
+        d.recover();
+        assert_eq!(d.truck().fuel.litres, 5.);
+        d.recover();
+        assert_eq!(d.truck().fuel.litres, 5.);
     }
 
     #[test]
@@ -603,7 +686,25 @@ mod tests {
         if d.turn().mul_vec3(Vec3::Z).dot(Vec3::new(hx as f32, 0., hz as f32)) < 0. {
             d = Drive::new(land.clone(), KULLU, -1);
         }
-        d.open_road(11.);
+        // A repeatable impact into a stationary jeep. Relying on a random
+        // overtake made this a glancing blow whenever acceleration changed.
+        let at = d.at();
+        let on = RoadNet::new(&land).nearest(at.x, at.z, 10., Some(at.y)).unwrap();
+        let i = (on.s / ROAD_STEP).round() as usize;
+        let line = &land.roads[on.road];
+        let dir = if hx * f64::from(line.hx[i]) + hz * f64::from(line.hz[i]) > 0. { 1 } else { -1 };
+        let mut flow = RoadTraffic::new(land.clone(), &mut d.sim);
+        flow.bustle = 0.;
+        flow.wheel_physics = true;
+        let jeep = flow.vehicles.iter_mut().find(|v| v.name == sim::VehicleName::Jeep).unwrap();
+        jeep.road = on.road;
+        jeep.dir = dir;
+        jeep.along = on.s + 42. * f64::from(dir);
+        jeep.out = on.aside * f64::from(dir);
+        jeep.here = true;
+        jeep.broken = true;
+        jeep.enter(&mut d.sim.physics, Mode::Lane);
+        d.flow = Some(flow);
         let (mut jolt, mut struck, mut pushed) = (0f32, None, 0f64);
         for tick in 0..60 * 90 {
             // Someone who looks at nothing but the road.
@@ -627,6 +728,12 @@ mod tests {
         }
         println!("ramming: {struck:?}, jolt {jolt:.2} m/s in a tick, pushed {pushed:.2} m");
         assert!(struck.is_some() && jolt > 0.5 && pushed > 0.3);
+        let jeep = &d.flow.as_ref().unwrap().vehicles[struck.unwrap().0];
+        println!("jeep {:?}, truck {:?}", jeep.ride.damage, d.damage);
+        assert!(jeep.ride.damage.0.iter().any(|p| p[3].abs() > 0.01));
+        assert!(d.damage.0.iter().any(|p| p[3].abs() > 0.01));
+        d.recover();
+        assert_eq!(d.damage.0, [[0.;4];2]);
     }
 
     #[test]

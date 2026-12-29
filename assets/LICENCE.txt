@@ -1,4 +1,4 @@
-himachal.world: the land between Delhi and Spiti, made smaller, for the game Switchback
+himachal.world: the land between Delhi and Spiti, made smaller, for the game Freeroam
 
 This file was made from open map data. Keep this notice with it.
 

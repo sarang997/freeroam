@@ -2,6 +2,7 @@
 //! happens on the audio thread, and a picture costs only a handful of wishes.
 mod country;
 mod dhabas;
+mod pumps;
 mod happen;
 mod traffic;
 mod truck;
@@ -71,6 +72,7 @@ struct Band {
     country: Country,
     happen: Happen,
     dhabas: Dhabas,
+    pumps: pumps::Pumps,
     inside: f32,
     looked: f32,
     tunnel: bool,
@@ -78,7 +80,7 @@ struct Band {
 
 impl Band {
     fn new(desk: Desk) -> Self {
-        Self { desk, truck: None, traffic: Traffic::default(), country: Country::default(), happen: Happen::default(), dhabas: Dhabas::default(), inside: 0., looked: 0., tunnel: false }
+        Self { desk, truck: None, traffic: Traffic::default(), country: Country::default(), happen: Happen::default(), dhabas: Dhabas::default(), pumps: pumps::Pumps::default(), inside: 0., looked: 0., tunnel: false }
     }
 
     fn play(&mut self, scene: &Scene, volume: f32) {
@@ -110,6 +112,7 @@ impl Band {
         self.country.update(desk, scene, self.inside);
         self.happen.update(desk, scene);
         self.dhabas.update(desk, scene);
+        self.pumps.update(desk, scene);
         desk.publish();
     }
 }
@@ -137,6 +140,17 @@ impl Sound {
         }
         if let Some(band) = &mut self.band {
             band.play(scene, volume);
+        }
+    }
+
+    /// Silence while the game stands still. The voices stay where they are, and come back with the next `update`.
+    pub fn pause(&mut self) {
+        if let Some(desk) = self.output.desk() {
+            self.band = Some(Band::new(desk));
+        }
+        if let Some(band) = &mut self.band {
+            band.desk.volume(0.);
+            band.desk.publish();
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Format 1 of Switchback's gzip-compressed world. All dimensions in game metres.
+//! Format 1 of Freeroam's gzip-compressed world. All dimensions in game metres.
 //! Heights are scaled by the source baker, including the fine residuals.
 use anyhow::{bail, ensure, Context, Result};
 use flate2::read::GzDecoder;

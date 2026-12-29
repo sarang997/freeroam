@@ -39,8 +39,8 @@ const KINDS: [Kind; 6] = [
 /// Vehicles heard at once. The nearest ones win.
 const VOICES: usize = 5;
 const REACH: f32 = 150.;
-/// How far a horn carries.
-const HORN_REACH: f32 = 420.;
+const CRASH_REACH: f32 = 420.;
+const HORN_REACH: f64 = 215.;
 
 struct Voice {
     spot: Spot,
@@ -196,15 +196,15 @@ impl Traffic {
             }
             habits(desk, d, car, kind);
             let honks = scene.drive.flow.as_ref().and_then(|f| f.vehicles.get(i)).map_or(0, |v| v.honks);
-            if honks > d.honks && scene.eye.distance(car.at) < f64::from(HORN_REACH) {
+            if honks > d.honks && scene.eye.distance_squared(car.at) < HORN_REACH * HORN_REACH {
                 let hidden = shelter(land, scene.eye, car.at);
                 if car.name == VehicleName::Lorry as usize {
                     // Lorries play a tune.
                     let tune = desk.take(kind.horn);
-                    desk.once_at(tune, Bus::World, car.at, 9., Hit::new(0.6, 1.), 0.7, hidden);
+                    desk.once_at(tune, Bus::World, car.at, 9., Hit::new(0.46, 1.), 0.7, hidden);
                 } else {
-                    let (times, seconds) = (1 + (desk.luck() * 1.6) as u8, desk.between(0.14, 0.48));
-                    desk.toot(kind.horn, car.at, 9., 0.36, times, seconds, hidden);
+                    let (times, seconds) = (1 + (desk.luck() * 1.12) as u8, desk.between(0.13, 0.34));
+                    desk.toot(kind.horn, car.at, 9., 0.28, times, seconds, hidden);
                 }
             }
             d.honks = honks;
@@ -285,7 +285,7 @@ fn habits(desk: &mut Desk, d: &mut Driver, car: &Car, kind: &Kind) {
             }
         }
     }
-    if car.struck && !d.struck && car.at.distance(desk.eye) < f64::from(HORN_REACH) {
+    if car.struck && !d.struck && car.at.distance(desk.eye) < f64::from(CRASH_REACH) {
         let sound = desk.take(Name::Crash);
         desk.once_at(sound, Bus::World, car.at, 7., Hit::new(0.9, if car.name == VehicleName::Bike as usize { 1.25 } else { 0.95 }), 0.5, 0.);
     }

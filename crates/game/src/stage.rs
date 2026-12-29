@@ -19,7 +19,6 @@ use render::town::TownLayer;
 use render::traffic::{Car, DistantLayer, TrafficLayer, Watch};
 use render::truck::{Pose, TruckLayer};
 use render::{caster_at, sun_at, Air, Camera, FrameState, Gpu, Headlamps, Layer, Night, Renderer, Settings, Shade};
-use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use world::{Land, PlaceKind, RoadNet, REAL_HEIGHT, ROAD_STEP};
@@ -27,9 +26,9 @@ use world::{Land, PlaceKind, RoadNet, REAL_HEIGHT, ROAD_STEP};
 /// Metres between samples of both shade maps, and how far the player may be from their middle.
 const SHADE_STEPS: [f64; 2] = [12., 64.];
 const SHADE_SLACK: [f64; 2] = [900., 6000.];
-/// Pictures of plants are painted once and kept here.
-const PLANTS: &str = "out/cache/plants.bin";
-const TOWN: &str = "out/cache/town.bin";
+/// Pictures of plants and houses are painted once and kept in these.
+const PLANTS: &str = "plants.bin";
+const TOWN: &str = "town.bin";
 
 /// The places on the number keys, in Atlas's order.
 pub const SPOTS: [&str; 8] = ["Manali", "Rohtang La", "Kullu", "Malana", "Kaza", "Jalori Pass", "Chandratal", "Delhi"];
@@ -192,6 +191,7 @@ pub struct Stage {
     hearths: Hearths,
     /// The last roadside place that was visited, in order.
     called: usize,
+    fuel_stop: Option<usize>,
     birds: BirdLayer,
     /// Hard knocks of each rock that have raised dust.
     knocks: [u32; sim::ROCKS],
@@ -219,12 +219,12 @@ pub fn place_of(land: &Land, name: &str) -> Option<(f64, f64)> {
 impl Stage {
     pub fn new(gpu: Gpu, format: wgpu::TextureFormat, settings: Settings, from: &str, to: &str, hour: f32) -> anyhow::Result<Self> {
         let renderer = Renderer::new(gpu, format, settings)?;
-        let land = Arc::new(Land::load(include_bytes!("../../../assets/himachal.world"))?.enliven());
+        let land = Arc::new(Land::load(include_bytes!("../../../assets/himachal.world"))?.enliven().with_stations());
         let place = |name: &str| place_of(&land, name).ok_or_else(|| anyhow::anyhow!("there is no place called {name}"));
         let (from, to) = (place(from)?, place(to)?);
         let ground = GroundLayer::new(&renderer.core, land.clone());
-        let things = LandLayer::new(&renderer.core, land.clone(), &ground.scans, Path::new(PLANTS));
-        let town = TownLayer::new(&renderer.core, land.clone(), Path::new(TOWN));
+        let things = LandLayer::new(&renderer.core, land.clone(), &ground.scans, &crate::kept_in(PLANTS));
+        let town = TownLayer::new(&renderer.core, land.clone(), &crate::kept_in(TOWN));
         let bores = BoreLayer::new(&renderer.core, &land);
         let truck = TruckLayer::new(&renderer.core)?;
         let traffic = TrafficLayer::new(&renderer.core, &land)?;
@@ -243,7 +243,7 @@ impl Stage {
         let people = PeopleLayer::new(&renderer.core);
         let flocks = Flocks::new(land.clone());
         let shader = Shader::new(ground.map.clone(), land.clone());
-        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, lighting: Lighting::default(), nightly: Nightly::default(), pupil: Eye::default(), seen_from: (DVec3::ZERO, hour), deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, life_shown: true, guests_shown: true, tunnels_shown: true, flocks, showers: Showers::default(), chosen: 0, moved: 0, ground, things, town, bores, under: 0., truck, traffic, distant, life, people, hearths: Hearths::default(), called: 0, birds, knocks: [0; sim::ROCKS], thunder: vec![], rolling: None, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25, hands: ControlInput { throttle: 0., brake: 0., steer: 0., handbrake: false, low_range: false }, pedal: false };
+        let mut stage = Self { renderer, drive, camera: ChaseCamera::default(), fly: None, hour, sky: Sky::VALLEY, lighting: Lighting::default(), nightly: Nightly::default(), pupil: Eye::default(), seen_from: (DVec3::ZERO, hour), deck: 0., study: Study::Land, things_shown: true, traffic_shown: true, life_shown: true, guests_shown: true, tunnels_shown: true, flocks, showers: Showers::default(), chosen: 0, moved: 0, ground, things, town, bores, under: 0., truck, traffic, distant, life, people, hearths: Hearths::default(), called: 0, fuel_stop: None, birds, knocks: [0; sim::ROCKS], thunder: vec![], rolling: None, cars: vec![], dust, spray: WheelSpray::default(), shader, time: 0., drawn: 0., dirt: 0.25, hands: ControlInput { throttle: 0., brake: 0., steer: 0., handbrake: false, low_range: false }, pedal: false };
         stage.drive.open_road(hour);
         stage.drive.enliven(100, hour);
         stage.settle();
@@ -321,12 +321,14 @@ impl Stage {
         let mut recovered = false;
         self.hush();
         self.drive.horn = input.horn();
+        let speed = self.drive.speed();
         self.drive.advance(dt, || {
             let recover = input.tick_recovery();
             recovered |= recover;
-            (input.sample(), recover)
+            self.hands = input.drive_tick(speed, recover);
+            (self.hands, recover)
         });
-        (self.hands, self.pedal) = (input.sample(), input.pedal());
+        self.pedal = input.pedal();
         self.follow(dt, recovered);
     }
 
@@ -386,7 +388,7 @@ impl Stage {
         let braking = braking && (self.hands.brake > 0. || !(self.hands.handbrake || self.drive.parked));
         let turn = turn * Quat::from_rotation_z(cabin.rock());
         let s = cabin.shining();
-        self.truck.pose = Some(Pose { at, turn, wheels, places: wheel_places(), braking, reversing: reversing && cabin.running(), low: s.low, high: s.high, amber: s.amber, dust: self.dirt, paint: paint_of(self.chosen) });
+        self.truck.pose = Some(Pose { at, turn, wheels, dents: self.drive.damage.0, places: wheel_places(), braking, reversing: reversing && cabin.running(), low: s.low, high: s.high, amber: s.amber, dust: self.dirt, paint: paint_of(self.chosen) });
     }
 
     /// What an old diesel blows out of its exhaust as it starts.
@@ -427,7 +429,10 @@ impl Stage {
         let Some(on) = [600., 3000., 15_000.].into_iter().find_map(|reach| net.nearest(x, z, reach, None)) else { return false };
         let pad = net.pad(on.road, (on.s / ROAD_STEP) as usize, way);
         let (cuts, weather) = (self.drive.cuts, self.drive.weather.clone());
+        let stock=self.drive.flow.take().map(|f|f.fuel);
+        let fuel=self.drive.truck().fuel;
         self.drive = Drive::new(land.clone(), (pad.x, pad.z), way);
+        self.drive.sim.trucks[0].fuel=fuel;
         self.drive.cuts = cuts + 1;
         self.drive.weather = weather;
         self.fly = None;
@@ -436,10 +441,26 @@ impl Stage {
         self.ground.tracks.reset();
         self.moved += 1;
         self.follow(0., true);
-        self.drive.open_road(self.hour);
+        self.drive.reopen_road(self.hour,stock);
         self.drive.enliven(100 + self.moved as i32, self.hour);
         self.settle();
         true
+    }
+
+    /// Visit each station once per cycle, starting near Kullu.
+    pub fn next_station(&mut self) {
+        let land = self.drive.land.clone();
+        let mut stops: Vec<_> = land.stations.iter().collect();
+        if let Some(kullu) = land.data.places.iter().find(|p| p.name.eq_ignore_ascii_case("Kullu")) {
+            stops.sort_by_key(|a| (a.x - kullu.x).hypot(a.z - kullu.z) as u32);
+        }
+        let k = self.fuel_stop.map_or(0, |k| k + 1) % stops.len().max(1);
+        let Some(&a) = stops.get(k) else { return };
+        self.fuel_stop = Some(k);
+        let r = &land.roads[a.road];
+        let i = (a.s / ROAD_STEP) as usize;
+        let i = i.saturating_add_signed(-13 * a.way as isize);
+        self.set_off_facing(r.x[i], r.z[i], a.way);
     }
 
     /// Stands the truck a little before a roadside place, on the side that it can turn in from.
@@ -731,7 +752,7 @@ impl Stage {
         }
         life::show(&self.drive, &mut self.life, &mut self.dust, &mut self.knocks, passed);
         self.hearths.shown = self.guests_shown;
-        self.hearths.show(&self.drive, &mut self.people, &mut self.town.lamps, &mut self.dust, eye, self.hour, passed);
+        self.hearths.show(&self.drive, &mut self.people, &mut self.traffic.hoses, &mut self.town.lamps, &mut self.dust, eye, self.hour, passed);
         let shade = {
             let sun = caster_at(self.hour, &self.night(eye));
             self.shader.update(&self.renderer, focus, sun, false)

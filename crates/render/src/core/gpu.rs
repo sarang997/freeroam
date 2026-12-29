@@ -45,7 +45,7 @@ impl Gpu {
         let limits = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(
             &w::DeviceDescriptor {
-                label: Some("switchback"),
+                label: Some("freeroam"),
                 required_features: needed | (adapter.features() & wanted),
                 required_limits: w::Limits {
                     max_buffer_size: limits.max_buffer_size.min(1 << 30),

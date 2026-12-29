@@ -41,6 +41,7 @@ fn main() -> anyhow::Result<()> {
             high: 0.,
             amber: [0.; 2],
             dust: 0.35,
+            dents: [[0.; 4]; 2],
             paint: Vec3::new(0.42, 0.05, 0.03),
         });
         let settled = t.elapsed();

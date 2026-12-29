@@ -5,6 +5,7 @@ use scenery::models::people::Part;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trade {
+    Attendant,
     Cook,
     Waiter,
     Driver,
@@ -92,6 +93,14 @@ impl Dress {
                 wear(!topi && dice(8) < 0.7, Part::Vest);
                 wear(dice(15) < 0.6, Part::Moustache);
                 wear(trade == Trade::Cook, Part::Apron);
+            }
+            Trade::Attendant => {
+                top = colour(0x2273ae);
+                bottom = colour(0x20304a);
+                extra = colour(0xff7824);
+                wear(true, Part::ShortHair);
+                wear(true, Part::Vest);
+                wear(!woman && dice(4) < 0.45, Part::Moustache);
             }
             Trade::Driver => {
                 let turban = dice(6) < 0.3;
